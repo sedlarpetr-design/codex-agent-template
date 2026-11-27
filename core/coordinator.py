@@ -1,27 +1,31 @@
-"""Deterministic SQLite queue and workflow state machine."""
-
+"""Deterministic SQLite queue and workflow state machine with Dual-SQLite support."""
 from collections import Counter
 from contextlib import contextmanager
 import json
+from pathlib import Path
 import sqlite3
 import time
 from typing import Any, Iterable
 from uuid import uuid4
 
 from .envelopes import ResultEnvelope, VERDICTS
-
+from .storage import DualSqliteStorage, StorageConfig, uuid7
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
+
 CREATE TABLE IF NOT EXISTS config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     value TEXT NOT NULL
 );
-INSERT OR IGNORE INTO config VALUES
-    (1, '{"parallelism":1,"paused":false,"roles":{},"resources":{},"reserve_verify_cpu":false,"retries":{"substantive":2,"technical":2,"needs_evidence":1}}');
+
+INSERT OR IGNORE INTO config VALUES (1, '{"parallelism":1,"paused":false,"roles":{},"resources":{},"reserve_verify_cpu":false,"retries":{"substantive":2,"technical":2,"needs_evidence":1}}');
+
 CREATE TABLE IF NOT EXISTS job (
     id TEXT PRIMARY KEY,
+    domain TEXT NOT NULL DEFAULT 'general',
+    entity_key TEXT,
     task TEXT NOT NULL,
     role TEXT NOT NULL,
     resource TEXT NOT NULL,
@@ -38,12 +42,25 @@ CREATE TABLE IF NOT EXISTS job (
     lease_until REAL,
     worker TEXT,
     ready_at REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0,
     artifact TEXT,
     verdict TEXT,
     feedback TEXT
 );
+
 CREATE UNIQUE INDEX IF NOT EXISTS active_task_role
-    ON job(task, role) WHERE state = 'running';
+    ON job(domain, task, role) WHERE state = 'running';
+
+CREATE INDEX IF NOT EXISTS idx_job_claim
+    ON job(state, domain, role, priority, ready_at);
+
+CREATE INDEX IF NOT EXISTS idx_job_entity
+    ON job(entity_key, domain, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_job_archive
+    ON job(state, updated_at);
+
 CREATE TABLE IF NOT EXISTS dependency (
     job_id TEXT NOT NULL REFERENCES job(id),
     predecessor TEXT NOT NULL REFERENCES job(id),
@@ -51,17 +68,26 @@ CREATE TABLE IF NOT EXISTS dependency (
     PRIMARY KEY (job_id, predecessor),
     CHECK (job_id <> predecessor)
 );
+
 CREATE TABLE IF NOT EXISTS history (
-    seq INTEGER PRIMARY KEY,
+    id TEXT PRIMARY KEY,
     job_id TEXT NOT NULL REFERENCES job(id),
+    domain TEXT NOT NULL DEFAULT 'general',
+    entity_key TEXT,
     attempt INTEGER NOT NULL,
     event TEXT NOT NULL,
     at REAL NOT NULL,
     details TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_history_job
+    ON history(job_id, at ASC);
+
 CREATE TABLE IF NOT EXISTS evidence (
     task_id TEXT NOT NULL,
     ref TEXT NOT NULL,
+    domain TEXT NOT NULL DEFAULT 'general',
+    entity_key TEXT,
     step_id TEXT NOT NULL REFERENCES job(id),
     attempt INTEGER NOT NULL,
     evidence_id TEXT NOT NULL,
@@ -69,13 +95,28 @@ CREATE TABLE IF NOT EXISTS evidence (
     uri TEXT,
     excerpt TEXT,
     sha256 TEXT,
+    created_at REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (task_id, ref)
 );
+
 CREATE VIEW IF NOT EXISTS v_evidence_overview AS
-SELECT e.task_id, e.step_id, e.attempt, e.ref, e.type, e.evidence_id,
-       j.verdict AS step_verdict, e.uri, substr(e.excerpt, 1, 80) AS excerpt_preview
+SELECT
+    e.task_id,
+    e.domain,
+    e.entity_key,
+    e.step_id,
+    e.attempt,
+    e.ref,
+    e.type,
+    e.evidence_id,
+    j.verdict AS step_verdict,
+    e.uri,
+    substr(e.excerpt, 1, 80) AS excerpt_preview
 FROM evidence e
-LEFT JOIN job j ON j.task = e.task_id AND j.id = e.step_id AND j.attempt = e.attempt;
+LEFT JOIN job j
+  ON j.task = e.task_id
+ AND j.id = e.step_id
+ AND j.attempt = e.attempt;
 """
 
 PHASES = {"specialist", "verify_cpu", "verify_content", "finalize"}
@@ -105,12 +146,30 @@ def _json(value: Any) -> str:
 
 
 class Coordinator:
-    """SQLite-backed dispatcher. Handler work must happen outside transactions."""
+    """SQLite-backed dispatcher with Dual-SQLite (Hot + Archive) support."""
 
-    def __init__(self, path: str = ":memory:") -> None:
+    def __init__(
+        self,
+        path: str = ":memory:",
+        *,
+        archive_path: str | None = None,
+        storage_config: StorageConfig | None = None,
+    ) -> None:
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, isolation_level=None, timeout=5)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self.storage_config = storage_config or StorageConfig(
+            hot_db=path,
+            archive_db=archive_path,
+        )
+        effective_archive = (
+            archive_path if archive_path is not None else self.storage_config.archive_db
+        )
+        if path == ":memory:" and archive_path is None:
+            effective_archive = None
+        self.storage = DualSqliteStorage(self.db, archive_path=effective_archive)
 
     def close(self) -> None:
         self.db.close()
@@ -152,9 +211,11 @@ class Coordinator:
             raise ValueError("paused and reserve_verify_cpu must be booleans")
         if reserve_verify_cpu and parallelism < 2:
             raise ValueError("verify_cpu reservation requires at least two queue slots")
-        if (set(retry_limits) - set(DEFAULT_RETRIES)
-                or any(type(value) is not int or value < 0 for value in retry_limits.values())
-                or retry_limits["substantive"] > 2):
+        if (
+            set(retry_limits) - set(DEFAULT_RETRIES)
+            or any(type(value) is not int or value < 0 for value in retry_limits.values())
+            or retry_limits["substantive"] > 2
+        ):
             raise ValueError("retry budgets must be non-negative; substantive is capped at two")
         value = {
             "parallelism": parallelism,
@@ -167,16 +228,32 @@ class Coordinator:
         with self._transaction():
             self.db.execute("UPDATE config SET value=? WHERE id=1", (_json(value),))
 
-    def _event(self, row: sqlite3.Row | dict[str, Any], event: str, details: Any = None) -> None:
+    def _event(
+        self, row: sqlite3.Row | dict[str, Any], event: str, details: Any = None
+    ) -> None:
         self.db.execute(
-            "INSERT INTO history(job_id,attempt,event,at,details) VALUES (?,?,?,?,?)",
-            (row["id"], row["attempt"], event, time.time(), None if details is None else _json(details)),
+            """INSERT INTO history(id,job_id,domain,entity_key,attempt,event,at,details)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (
+                uuid7(),
+                row["id"],
+                row.get("domain", "general") if isinstance(row, dict) else row["domain"],
+                row.get("entity_key") if isinstance(row, dict) else row["entity_key"],
+                row["attempt"],
+                event,
+                time.time(),
+                None if details is None else _json(details),
+            ),
         )
 
     def _retry_class(self, verdict: str, feedback: Any = None, artifact: Any = None) -> str:
         for value in (feedback, artifact):
             if isinstance(value, dict) and value.get("retry_class") in {
-                "substantive", "technical", "needs_evidence", "waiting_input", "none",
+                "substantive",
+                "technical",
+                "needs_evidence",
+                "waiting_input",
+                "none",
             }:
                 return value["retry_class"]
         return "substantive" if verdict == "NESPLNĚNO" else "technical"
@@ -201,7 +278,7 @@ class Coordinator:
     def _insert_job(
         self,
         *,
-        id: str,
+        id: str | None = None,
         task: str,
         role: str,
         resource: str,
@@ -212,11 +289,17 @@ class Coordinator:
         children_closed: bool = True,
         priority: int = 50,
         max_attempts: int = 3,
-    ) -> None:
+        domain: str = "general",
+        entity_key: str | None = None,
+        ready_at: float = 0.0,
+    ) -> str:
+        job_id = id or uuid7()
         if phase not in PHASES:
             raise ValueError(f"unsupported phase: {phase!r}")
-        if not all(isinstance(value, str) and value for value in (id, task, role, resource)):
-            raise ValueError("id, task, role, and resource must be non-empty strings")
+        if not all(isinstance(value, str) and value for value in (job_id, task, role, resource, domain)):
+            raise ValueError("id, domain, task, role, and resource must be non-empty strings")
+        if entity_key is not None and (not isinstance(entity_key, str) or not entity_key.strip()):
+            raise ValueError("entity_key must be None or non-empty string")
         if not isinstance(payload, dict):
             raise ValueError("payload must be an object")
         if type(max_attempts) is not int or max_attempts < 1:
@@ -227,27 +310,45 @@ class Coordinator:
             parent = self.db.execute("SELECT * FROM job WHERE id=?", (parent_id,)).fetchone()
             if parent is None or parent["children_closed"] or parent["state"] != "pending":
                 raise ValueError("parent is not accepting child jobs")
+        now = time.time()
         self.db.execute(
-            """INSERT INTO job(id,task,role,resource,phase,parent_id,children_closed,
-                               priority,payload,max_attempts)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (id, task, role, resource, phase, parent_id, int(children_closed),
-             priority, _json(payload), max_attempts),
+            """INSERT INTO job(id,domain,entity_key,task,role,resource,phase,parent_id,
+                               children_closed,priority,payload,max_attempts,ready_at,
+                               created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                job_id,
+                domain,
+                entity_key,
+                task,
+                role,
+                resource,
+                phase,
+                parent_id,
+                int(children_closed),
+                priority,
+                _json(payload),
+                max_attempts,
+                float(ready_at),
+                now,
+                now,
+            ),
         )
         for predecessor, needs_pass in depends_on:
             if type(needs_pass) is not bool:
                 raise ValueError("dependency needs_pass must be boolean")
             self.db.execute(
                 "INSERT INTO dependency(job_id,predecessor,needs_pass) VALUES (?,?,?)",
-                (id, predecessor, int(needs_pass)),
+                (job_id, predecessor, int(needs_pass)),
             )
-        row = self.db.execute("SELECT * FROM job WHERE id=?", (id,)).fetchone()
+        row = self.db.execute("SELECT * FROM job WHERE id=?", (job_id,)).fetchone()
         self._event(row, "queued")
+        return job_id
 
     def enqueue(
         self,
         *,
-        id: str,
+        id: str | None = None,
         task: str,
         role: str,
         resource: str,
@@ -258,12 +359,26 @@ class Coordinator:
         children_closed: bool = True,
         priority: int = 50,
         max_attempts: int = 3,
-    ) -> None:
+        domain: str = "general",
+        entity_key: str | None = None,
+        ready_at: float = 0.0,
+    ) -> str:
         with self._transaction():
-            self._insert_job(
-                id=id, task=task, role=role, resource=resource, phase=phase, payload=payload,
-                depends_on=depends_on, parent_id=parent_id, children_closed=children_closed,
-                priority=priority, max_attempts=max_attempts,
+            return self._insert_job(
+                id=id,
+                task=task,
+                role=role,
+                resource=resource,
+                phase=phase,
+                payload=payload,
+                depends_on=depends_on,
+                parent_id=parent_id,
+                children_closed=children_closed,
+                priority=priority,
+                max_attempts=max_attempts,
+                domain=domain,
+                entity_key=entity_key,
+                ready_at=ready_at,
             )
 
     def enqueue_url_check_batch(
@@ -284,9 +399,15 @@ class Coordinator:
                 index = offset // batch_size
                 child_id = f"{parent_task_id}-batch-{index}"
                 self._insert_job(
-                    id=child_id, task=parent["task"], role="tester_webu", resource="browser",
-                    phase="specialist", payload={"urls": urls[offset:offset + batch_size]},
+                    id=child_id,
+                    task=parent["task"],
+                    role="tester_webu",
+                    resource="browser",
+                    phase="specialist",
+                    payload={"urls": urls[offset : offset + batch_size]},
                     parent_id=parent_task_id,
+                    domain=parent["domain"],
+                    entity_key=parent["entity_key"],
                 )
                 ids.append(child_id)
         return ids
@@ -299,18 +420,28 @@ class Coordinator:
             if row["state"] != "pending":
                 return False
             changed = self.db.execute(
-                "UPDATE job SET children_closed=1 WHERE id=? AND children_closed=0",
-                (job_id,),
+                "UPDATE job SET children_closed=1, updated_at=? WHERE id=? AND children_closed=0",
+                (time.time(), job_id),
             ).rowcount
             if changed:
                 self._event(row, "children_closed")
             return changed == 1
 
-    def claim(self, worker: str, lease: float = 300) -> dict[str, Any] | None:
+    def claim(
+        self,
+        worker: str,
+        lease: float = 300,
+        *,
+        domains: Iterable[str] | None = None,
+        roles_filter: Iterable[str] | None = None,
+    ) -> dict[str, Any] | None:
         if not isinstance(worker, str) or not worker:
             raise ValueError("worker must be a non-empty string")
         if isinstance(lease, bool) or not isinstance(lease, (int, float)) or lease <= 0:
             raise ValueError("lease must be positive")
+        domain_set = set(domains) if domains is not None else None
+        role_set = set(roles_filter) if roles_filter is not None else None
+
         with self._transaction():
             cfg = json.loads(self.db.execute("SELECT value FROM config WHERE id=1").fetchone()[0])
             active = self.db.execute("SELECT * FROM job WHERE state='running'").fetchall()
@@ -318,50 +449,61 @@ class Coordinator:
                 return None
             roles = Counter(row["role"] for row in active)
             used = Counter(row["resource"] for row in active)
-            owners = {(row["task"], row["role"]) for row in active}
+            owners = {(row["domain"], row["task"], row["role"]) for row in active}
             now = time.time()
             candidates = self.db.execute(
                 """SELECT j.* FROM job j
                    WHERE j.state='pending' AND j.children_closed=1 AND j.ready_at<=?
                      AND NOT EXISTS (
-                       SELECT 1 FROM job c WHERE c.parent_id=j.id
-                         AND c.state NOT IN ('done','blocked'))
+                         SELECT 1 FROM job c WHERE c.parent_id=j.id AND c.state NOT IN ('done','blocked'))
                      AND NOT EXISTS (
-                       SELECT 1 FROM dependency d JOIN job p ON p.id=d.predecessor
-                       WHERE d.job_id=j.id
-                         AND (p.state NOT IN ('done','blocked')
-                              OR (d.needs_pass=1 AND p.verdict IS NOT 'SPLNĚNO')))
-                   ORDER BY j.priority,j.rowid""",
+                         SELECT 1 FROM dependency d JOIN job p ON p.id=d.predecessor
+                         WHERE d.job_id=j.id
+                           AND (p.state NOT IN ('done','blocked')
+                                OR (d.needs_pass=1 AND p.verdict IS NOT 'SPLNĚNO')))
+                   ORDER BY j.priority, j.created_at, j.rowid""",
                 (now,),
             ).fetchall()
             for row in candidates:
-                role, resource = row["role"], row["resource"]
-                if (row["task"], role) in owners:
+                role, resource, domain = row["role"], row["resource"], row["domain"]
+                if domain_set is not None and domain not in domain_set:
+                    continue
+                if role_set is not None and role not in role_set:
+                    continue
+                if (domain, row["task"], role) in owners:
                     continue
                 if roles[role] >= cfg.get("roles", {}).get(role, float("inf")):
                     continue
                 if used[resource] >= cfg.get("resources", {}).get(resource, float("inf")):
                     continue
-                if (cfg.get("reserve_verify_cpu") and resource != "verify_cpu"
-                        and not used["verify_cpu"] and len(active) == cfg["parallelism"] - 1):
+                if (
+                    cfg.get("reserve_verify_cpu")
+                    and resource != "verify_cpu"
+                    and not used["verify_cpu"]
+                    and len(active) == cfg["parallelism"] - 1
+                ):
                     continue
                 token = uuid4().hex
                 lease_until = now + lease
                 attempt = row["attempt"] if row["same_attempt"] else row["attempt"] + 1
                 self.db.execute(
                     """UPDATE job SET state='running',worker=?,token=?,lease_until=?,attempt=?,
-                       same_attempt=0
-                       WHERE id=?""",
-                    (worker, token, lease_until, attempt, row["id"]),
+                                      same_attempt=0,updated_at=? WHERE id=?""",
+                    (worker, token, lease_until, attempt, now, row["id"]),
                 )
                 claimed = dict(row)
                 claimed.update(
-                    state="running", worker=worker, token=token,
-                    lease_until=lease_until, attempt=attempt, same_attempt=0,
+                    state="running",
+                    worker=worker,
+                    token=token,
+                    lease_until=lease_until,
+                    attempt=attempt,
+                    same_attempt=0,
+                    updated_at=now,
                 )
                 self._event(claimed, "claimed", worker)
                 return claimed
-        return None
+            return None
 
     def renew(self, job_id: str, token: str, lease: float = 300) -> bool:
         if isinstance(lease, bool) or not isinstance(lease, (int, float)) or lease <= 0:
@@ -369,9 +511,9 @@ class Coordinator:
         now = time.time()
         with self._transaction():
             changed = self.db.execute(
-                """UPDATE job SET lease_until=? WHERE id=? AND state='running'
-                   AND token=? AND lease_until>?""",
-                (now + lease, job_id, token, now),
+                """UPDATE job SET lease_until=?, updated_at=?
+                   WHERE id=? AND state='running' AND token=? AND lease_until>?""",
+                (now + lease, now, job_id, token, now),
             ).rowcount
             if changed:
                 row = self.db.execute("SELECT * FROM job WHERE id=?", (job_id,)).fetchone()
@@ -379,8 +521,16 @@ class Coordinator:
             return changed == 1
 
     def register_evidence(
-        self, task_id: str, step_id: str, attempt: int, evidence: Iterable[dict[str, Any]]
+        self,
+        task_id: str,
+        step_id: str,
+        attempt: int,
+        evidence: Iterable[dict[str, Any]],
+        *,
+        domain: str = "general",
+        entity_key: str | None = None,
     ) -> None:
+        now = time.time()
         for item in evidence:
             ref = item.get("ref")
             if not isinstance(ref, str) or not ref.startswith(step_id + "#"):
@@ -391,21 +541,36 @@ class Coordinator:
             if item.get("attempt") != attempt:
                 raise ValueError("evidence attempt does not match job attempt")
             self.db.execute(
-                """INSERT INTO evidence(task_id,ref,step_id,attempt,evidence_id,type,uri,excerpt,sha256)
-                   VALUES (?,?,?,?,?,?,?,?,?)
+                """INSERT INTO evidence(task_id,ref,domain,entity_key,step_id,attempt,
+                                        evidence_id,type,uri,excerpt,sha256,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(task_id,ref) DO UPDATE SET
-                     step_id=excluded.step_id,attempt=excluded.attempt,
-                     evidence_id=excluded.evidence_id,type=excluded.type,uri=excluded.uri,
-                     excerpt=excluded.excerpt,sha256=excluded.sha256""",
-                (task_id, ref, step_id, attempt, item["id"], item["type"], item.get("uri"),
-                 item.get("excerpt", ""), item.get("sha256")),
+                       domain=excluded.domain,entity_key=excluded.entity_key,
+                       step_id=excluded.step_id,attempt=excluded.attempt,
+                       evidence_id=excluded.evidence_id,type=excluded.type,uri=excluded.uri,
+                       excerpt=excluded.excerpt,sha256=excluded.sha256""",
+                (
+                    task_id,
+                    ref,
+                    domain,
+                    entity_key,
+                    step_id,
+                    attempt,
+                    item["id"],
+                    item["type"],
+                    item.get("uri"),
+                    item.get("excerpt", ""),
+                    item.get("sha256"),
+                    now,
+                ),
             )
 
     def submit_specialist_result(self, job_id: str, token: str, result: ResultEnvelope) -> bool:
+        now = time.time()
         with self._transaction():
             row = self.db.execute(
                 "SELECT * FROM job WHERE id=? AND state='running' AND token=? AND lease_until>?",
-                (job_id, token, time.time()),
+                (job_id, token, now),
             ).fetchone()
             if row is None:
                 return False
@@ -413,16 +578,21 @@ class Coordinator:
                 raise ValueError("job is not in specialist phase")
             if result.task_id != row["task"] or result.step_id != job_id or result.attempt != row["attempt"]:
                 raise ValueError("result envelope identity does not match claimed job")
-            self.register_evidence(result.task_id, result.step_id, result.attempt,
-                                   [item.__dict__ for item in result.evidence])
+            self.register_evidence(
+                result.task_id,
+                result.step_id,
+                result.attempt,
+                [item.__dict__ for item in result.evidence],
+                domain=row["domain"],
+                entity_key=row["entity_key"],
+            )
             payload = json.loads(row["payload"])
             payload["specialist_result"] = result.to_dict()
             self.db.execute(
                 """UPDATE job SET role='overovatel',resource='verify_cpu',phase='verify_cpu',
-                   state='pending',same_attempt=1,token=NULL,lease_until=NULL,
-                   worker=NULL,payload=?,artifact=NULL
-                   WHERE id=?""",
-                (_json(payload), job_id),
+                                  state='pending',same_attempt=1,token=NULL,lease_until=NULL,
+                                  worker=NULL,payload=?,artifact=NULL,updated_at=? WHERE id=?""",
+                (_json(payload), now, job_id),
             )
             self._event(row, "specialist_result_submitted")
             return True
@@ -432,10 +602,11 @@ class Coordinator:
     ) -> bool:
         if readiness not in READINESS:
             raise ValueError(f"unsupported readiness state: {readiness!r}")
+        now = time.time()
         with self._transaction():
             row = self.db.execute(
                 "SELECT * FROM job WHERE id=? AND state='running' AND token=? AND lease_until>?",
-                (job_id, token, time.time()),
+                (job_id, token, now),
             ).fetchone()
             if row is None:
                 return False
@@ -446,9 +617,9 @@ class Coordinator:
             if readiness == "ready":
                 self.db.execute(
                     """UPDATE job SET phase='verify_content',resource='llm',state='pending',
-                       same_attempt=1,
-                       token=NULL,lease_until=NULL,worker=NULL,payload=? WHERE id=?""",
-                    (_json(payload), job_id),
+                                      same_attempt=1,token=NULL,lease_until=NULL,worker=NULL,
+                                      payload=?,updated_at=? WHERE id=?""",
+                    (_json(payload), now, job_id),
                 )
                 self._event(row, "verify_content_ready")
                 return True
@@ -467,31 +638,43 @@ class Coordinator:
             return True
 
     def _complete_verification(
-        self, row: sqlite3.Row, token: str, payload: Any, artifact: Any, verdict: str,
+        self,
+        row: sqlite3.Row,
+        token: str,
+        payload: Any,
+        artifact: Any,
+        verdict: str,
         retry_class: str | None = None,
     ) -> None:
+        now = time.time()
         retry_class = retry_class or self._retry_class(verdict, artifact=artifact)
         if verdict == "SPLNĚNO":
             state = "done"
             ready_at = 0
         elif self._retry_allowed(row, retry_class):
             state = "pending"
-            ready_at = time.time() + min(60, 2 ** min(row["attempt"], 6))
+            ready_at = now + min(60, 2 ** min(row["attempt"], 6))
             payload = dict(payload) if isinstance(payload, dict) else {"previous": payload}
             payload["last_verification"] = artifact
+            payload["retry_phase"] = row["phase"]
         else:
             state = "blocked"
             ready_at = 0
-        next_phase = row["phase"] if state == "pending" else row["phase"]
-        if state == "pending":
-            payload["retry_phase"] = next_phase
         self.db.execute(
             """UPDATE job SET state=?,artifact=?,verdict=?,feedback=?,payload=?,ready_at=?,
-               same_attempt=0,
-               token=NULL,lease_until=NULL,worker=NULL WHERE id=? AND token=?""",
-            (state, _json(artifact), verdict if state != "pending" else None,
-             _json({"retry_class": retry_class}) if state == "pending" else None,
-             _json(payload), ready_at, row["id"], token),
+                              same_attempt=0,token=NULL,lease_until=NULL,worker=NULL,updated_at=?
+               WHERE id=? AND token=?""",
+            (
+                state,
+                _json(artifact),
+                verdict if state != "pending" else None,
+                _json({"retry_class": retry_class}) if state == "pending" else None,
+                _json(payload),
+                ready_at,
+                now,
+                row["id"],
+                token,
+            ),
         )
         self._event(row, "verification_finished", {"verdict": verdict, "state": state})
         if state == "pending":
@@ -504,10 +687,11 @@ class Coordinator:
     ) -> bool:
         if artifact is None or verdict not in VERDICTS:
             raise ValueError("artifact and a supported verdict are required")
+        now = time.time()
         with self._transaction():
             row = self.db.execute(
                 "SELECT * FROM job WHERE id=? AND state='running' AND token=? AND lease_until>?",
-                (job_id, token, time.time()),
+                (job_id, token, now),
             ).fetchone()
             if row is None:
                 return False
@@ -518,14 +702,21 @@ class Coordinator:
                 state, ready_at = "done", 0
             elif self._retry_allowed(row, retry_class):
                 state = "pending"
-                ready_at = time.time() + min(60, 2 ** min(row["attempt"], 6))
+                ready_at = now + min(60, 2 ** min(row["attempt"], 6))
             else:
                 state, ready_at = "blocked", 0
             self.db.execute(
                 """UPDATE job SET state=?,artifact=?,verdict=?,feedback=?,ready_at=?,same_attempt=0,
-                   token=NULL,lease_until=NULL,worker=NULL WHERE id=?""",
-                (state, _json(artifact), verdict if state != "pending" else None,
-                 _json(feedback) if feedback is not None else None, ready_at, job_id),
+                                  token=NULL,lease_until=NULL,worker=NULL,updated_at=? WHERE id=?""",
+                (
+                    state,
+                    _json(artifact),
+                    verdict if state != "pending" else None,
+                    _json(feedback) if feedback is not None else None,
+                    ready_at,
+                    now,
+                    job_id,
+                ),
             )
             self._event(row, "verification_finished", {"verdict": verdict, "state": state})
             if state == "pending":
@@ -535,35 +726,51 @@ class Coordinator:
             return True
 
     def finish(
-        self, job_id: str, token: str, artifact: Any, verdict: str | None = None,
+        self,
+        job_id: str,
+        token: str,
+        artifact: Any,
+        verdict: str | None = None,
         feedback: Any = None,
     ) -> bool:
         if artifact is None or verdict not in (None, *VERDICTS):
             raise ValueError("artifact is required and verdict must be valid")
+        now = time.time()
         with self._transaction():
             row = self.db.execute(
                 "SELECT * FROM job WHERE id=? AND state='running' AND token=? AND lease_until>?",
-                (job_id, token, time.time()),
+                (job_id, token, now),
             ).fetchone()
             if row is None:
                 return False
             if verdict == "SPLNĚNO" or row["phase"] == "finalize":
                 state, ready_at, stored_verdict = "done", 0, verdict
             else:
-                retry_class = self._retry_class(verdict or "NEOVĚŘENO",
-                                                feedback=feedback, artifact=artifact)
-            if (verdict not in (None, "SPLNĚNO") and row["phase"] != "finalize"
-                    and self._retry_allowed(row, retry_class)):
-                state = "pending"
-                ready_at = time.time() + min(60, 2 ** min(row["attempt"], 6))
-                stored_verdict = None
-            elif verdict != "SPLNĚNO" and row["phase"] != "finalize":
-                state, ready_at, stored_verdict = "blocked", 0, verdict or "NEOVĚŘENO"
+                retry_class = self._retry_class(
+                    verdict or "NEOVĚŘENO", feedback=feedback, artifact=artifact
+                )
+                if (
+                    verdict not in (None, "SPLNĚNO")
+                    and row["phase"] != "finalize"
+                    and self._retry_allowed(row, retry_class)
+                ):
+                    state = "pending"
+                    ready_at = now + min(60, 2 ** min(row["attempt"], 6))
+                    stored_verdict = None
+                else:
+                    state, ready_at, stored_verdict = "blocked", 0, verdict or "NEOVĚŘENO"
             self.db.execute(
                 """UPDATE job SET state=?,artifact=?,verdict=?,feedback=?,ready_at=?,same_attempt=0,
-                   token=NULL,lease_until=NULL,worker=NULL WHERE id=?""",
-                (state, _json(artifact), stored_verdict,
-                 _json(feedback) if feedback is not None else None, ready_at, job_id),
+                                  token=NULL,lease_until=NULL,worker=NULL,updated_at=? WHERE id=?""",
+                (
+                    state,
+                    _json(artifact),
+                    stored_verdict,
+                    _json(feedback) if feedback is not None else None,
+                    ready_at,
+                    now,
+                    job_id,
+                ),
             )
             self._event(row, "finished", {"verdict": stored_verdict, "state": state})
             if state == "pending":
@@ -573,6 +780,7 @@ class Coordinator:
             return True
 
     def _propagate_blocked(self, predecessor: str) -> None:
+        now = time.time()
         dependents = self.db.execute(
             "SELECT job_id FROM dependency WHERE predecessor=? AND needs_pass=1",
             (predecessor,),
@@ -582,9 +790,12 @@ class Coordinator:
             if row and row["state"] == "pending":
                 self.db.execute(
                     """UPDATE job SET state='blocked',verdict='NEOVĚŘENO',
-                       feedback=? WHERE id=?""",
-                    (_json({"reason": "blocked_by_predecessor", "predecessor": predecessor}),
-                     item["job_id"]),
+                                      feedback=?,updated_at=? WHERE id=?""",
+                    (
+                        _json({"reason": "blocked_by_predecessor", "predecessor": predecessor}),
+                        now,
+                        item["job_id"],
+                    ),
                 )
                 self._event(row, "blocked_by_predecessor", predecessor)
                 self._propagate_blocked(item["job_id"])
@@ -599,8 +810,7 @@ class Coordinator:
         with self._transaction():
             now = time.time()
             row = self.db.execute(
-                """SELECT * FROM job WHERE id=? AND state='running' AND token=?
-                   AND lease_until<=?""",
+                """SELECT * FROM job WHERE id=? AND state='running' AND token=? AND lease_until<=?""",
                 (job_id, token, now),
             ).fetchone()
             if row is None:
@@ -609,11 +819,16 @@ class Coordinator:
             state = "pending" if retry else "blocked"
             self.db.execute(
                 """UPDATE job SET state=?,verdict=?,ready_at=?,same_attempt=0,
-                   token=NULL,lease_until=NULL,
-                   worker=NULL,feedback=? WHERE id=?""",
-                (state, None if retry else "NEOVĚŘENO",
-                 now + min(60, 2 ** min(row["attempt"], 6)) if retry else 0,
-                 None if retry else _json({"reason": "recovery_blocked"}), job_id),
+                                  token=NULL,lease_until=NULL,worker=NULL,feedback=?,updated_at=?
+                   WHERE id=?""",
+                (
+                    state,
+                    None if retry else "NEOVĚŘENO",
+                    now + min(60, 2 ** min(row["attempt"], 6)) if retry else 0,
+                    None if retry else _json({"reason": "recovery_blocked"}),
+                    now,
+                    job_id,
+                ),
             )
             self._event(row, "requeued" if retry else "recovery_blocked")
             if retry:
@@ -627,14 +842,50 @@ class Coordinator:
         return dict(row) if row else None
 
     def history(self, job_id: str) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.db.execute(
-            "SELECT * FROM history WHERE job_id=? ORDER BY seq", (job_id,)
-        )]
+        return [
+            dict(row)
+            for row in self.db.execute(
+                "SELECT * FROM history WHERE job_id=? ORDER BY at ASC, id ASC", (job_id,)
+            )
+        ]
 
     def evidence(self, task_id: str) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.db.execute(
-            "SELECT * FROM v_evidence_overview WHERE task_id=? ORDER BY step_id,ref", (task_id,)
-        )]
+        return [
+            dict(row)
+            for row in self.db.execute(
+                "SELECT * FROM v_evidence_overview WHERE task_id=? ORDER BY step_id,ref",
+                (task_id,),
+            )
+        ]
+
+    def archive_expired(
+        self,
+        *,
+        retention_days: int | None = None,
+        batch_size: int | None = None,
+        now_ts: float | None = None,
+    ) -> dict[str, int]:
+        return self.storage.archive_expired(
+            retention_days=(
+                retention_days
+                if retention_days is not None
+                else self.storage_config.retention_days
+            ),
+            batch_size=(
+                batch_size if batch_size is not None else self.storage_config.batch_size
+            ),
+            now_ts=now_ts,
+        )
+
+    def get_entity_history(
+        self, entity_key: str, *, domain: str | None = None
+    ) -> list[dict[str, Any]]:
+        return self.storage.get_entity_history(entity_key, domain=domain)
+
+    def list_queue_window(
+        self, *, since_ts: float, domain: str | None = None
+    ) -> list[dict[str, Any]]:
+        return self.storage.list_queue_window(since_ts=since_ts, domain=domain)
 
     def collect_children_results(self, parent_id: str) -> list[dict[str, Any]] | None:
         parent = self.db.execute("SELECT * FROM job WHERE id=?", (parent_id,)).fetchone()

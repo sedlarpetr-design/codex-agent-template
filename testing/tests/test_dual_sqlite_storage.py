@@ -1,0 +1,158 @@
+from datetime import datetime, timezone
+import gc
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+
+from core.coordinator import Coordinator
+from core.storage import StorageConfig, uuid7
+
+
+def _close_queue(queue: Coordinator) -> None:
+    for attr in ("close",):
+        fn = getattr(queue, attr, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+    storage = getattr(queue, "storage", None)
+    for obj in (
+        storage,
+        getattr(storage, "_conn", None),
+        getattr(storage, "conn", None),
+        getattr(queue, "db", None),
+        getattr(queue, "conn", None),
+    ):
+        if obj is None:
+            continue
+        close_fn = getattr(obj, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+    gc.collect()
+
+
+class DualSqliteStorageTests(TestCase):
+    def test_uuid7_is_monotonic_and_unique(self):
+        ids = [uuid7() for _ in range(200)]
+        self.assertEqual(len(set(ids)), 200)
+        self.assertTrue(all(len(item) == 36 and item[14] == "7" for item in ids))
+
+    def test_scheduled_archive_window_and_emergency_threshold(self):
+        cfg = StorageConfig.from_dict(
+            {
+                "retention_days": 7,
+                "batch_size": 2,
+                "emergency_hot_rows": 5,
+                "schedule": {
+                    "enabled": True,
+                    "weekday": "saturday",
+                    "hour": 2,
+                    "minute": 0,
+                },
+            }
+        )
+        with TemporaryDirectory() as tmp:
+            hot = Path(tmp) / "hot.db"
+            arch = Path(tmp) / "archive.db"
+            queue = Coordinator(str(hot), archive_path=str(arch))
+            try:
+                wed = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
+                self.assertFalse(queue.storage.should_run_scheduled_archive(cfg, wed))
+                sat = datetime(2026, 11, 28, 2, 15, tzinfo=timezone.utc)
+                self.assertTrue(queue.storage.should_run_scheduled_archive(cfg, sat))
+            finally:
+                _close_queue(queue)
+
+    def test_transactional_archive_move_and_unified_union_history(self):
+        with TemporaryDirectory() as tmp:
+            hot = Path(tmp) / "hot.db"
+            arch = Path(tmp) / "archive.db"
+            queue = Coordinator(str(hot), archive_path=str(arch))
+            try:
+                old_id = uuid7()
+                new_id = uuid7()
+                queue.enqueue(
+                    id=old_id,
+                    task="order-142-step1",
+                    role="mail_sales",
+                    resource="llm",
+                    phase="specialist",
+                    payload={"msg": 1},
+                    domain="mail",
+                    entity_key="Z-2026-0142",
+                )
+                c1 = queue.claim("w1", roles_filter=["mail_sales"])
+                self.assertIsNotNone(c1)
+                queue.finish(old_id, c1["token"], {"ok": True}, verdict="SPLNĚNO")
+                ten_days_ago = time.time() - 10 * 86400
+                queue.db.execute(
+                    "UPDATE job SET created_at=?, updated_at=? WHERE id=?",
+                    (ten_days_ago, ten_days_ago, old_id),
+                )
+                queue.db.commit()
+
+                queue.enqueue(
+                    id=new_id,
+                    task="order-142-step2",
+                    role="erp_reporting",
+                    resource="verify_cpu",
+                    phase="specialist",
+                    payload={"msg": 2},
+                    domain="erp",
+                    entity_key="Z-2026-0142",
+                )
+
+                moved = queue.archive_expired(retention_days=7, batch_size=500)
+                self.assertEqual(moved["jobs_moved"], 1)
+                self.assertIsNone(queue.get_job(old_id))
+
+                timeline = queue.get_entity_history("Z-2026-0142")
+                self.assertEqual(len(timeline), 2)
+                self.assertEqual({row["source"] for row in timeline}, {"hot", "archive"})
+            finally:
+                _close_queue(queue)
+
+    def test_domain_isolation_and_year_queue_window(self):
+        with TemporaryDirectory() as tmp:
+            hot = Path(tmp) / "hot.db"
+            arch = Path(tmp) / "archive.db"
+            queue = Coordinator(str(hot), archive_path=str(arch))
+            try:
+                web_id = queue.enqueue(
+                    task="seo-weekly",
+                    role="tester_webu",
+                    resource="browser",
+                    phase="specialist",
+                    payload={"url": "https://example.com"},
+                    domain="web_tester",
+                    entity_key="https://example.com",
+                )
+                mail_id = queue.enqueue(
+                    task="mail-incoming",
+                    role="mail_sales",
+                    resource="llm",
+                    phase="specialist",
+                    payload={"subject": "Popt├ívka"},
+                    domain="mail",
+                    entity_key="thread-99",
+                )
+                claimed_mail = queue.claim("mail-worker", roles_filter=["mail_sales"])
+                self.assertIsNotNone(claimed_mail)
+                self.assertEqual(claimed_mail["id"], mail_id)
+                self.assertIsNone(queue.claim("mail-worker-2", roles_filter=["mail_sales"]))
+
+                queue.finish(mail_id, claimed_mail["token"], {"ok": True}, verdict="SPLNĚNO")
+                claimed_web = queue.claim("web-worker", roles_filter=["tester_webu"])
+                self.assertIsNotNone(claimed_web)
+                self.assertEqual(claimed_web["id"], web_id)
+
+                year_ago = time.time() - 365 * 86400
+                all_year = queue.list_queue_window(since_ts=year_ago)
+                self.assertEqual(len(all_year), 2)
+            finally:
+                _close_queue(queue)

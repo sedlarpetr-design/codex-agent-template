@@ -1,0 +1,338 @@
+"""Central time-ordered storage abstraction and serverless Dual-SQLite engine (Hot + Archive)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import sqlite3
+import time
+from typing import Any, Protocol
+
+
+def uuid7() -> str:
+    """Generate a time-ordered UUIDv7 string (RFC 9562) using Python stdlib only."""
+    unix_ms = int(time.time() * 1000) & ((1 << 48) - 1)
+    rand_bytes = os.urandom(10)
+    rand_a = int.from_bytes(rand_bytes[:2], "big") & 0x0FFF
+    rand_b = int.from_bytes(rand_bytes[2:], "big") & ((1 << 62) - 1)
+
+    value = (unix_ms << 80) | (0x7 << 76) | (rand_a << 64) | (0x2 << 62) | rand_b
+    hex_str = f"{value:032x}"
+    return f"{hex_str[:8]}-{hex_str[8:12]}-{hex_str[12:16]}-{hex_str[16:20]}-{hex_str[20:]}"
+
+
+@dataclass(frozen=True)
+class ArchiveSchedule:
+    enabled: bool = True
+    weekday: str = "saturday"
+    hour: int = 2
+    minute: int = 0
+
+
+@dataclass(frozen=True)
+class StorageConfig:
+    hot_db: str = "data/hot.db"
+    archive_db: str | None = "data/archive.db"
+    retention_days: int = 7
+    batch_size: int = 500
+    emergency_hot_rows: int = 20000
+    schedule: ArchiveSchedule = field(default_factory=ArchiveSchedule)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "StorageConfig":
+        if not data:
+            return cls()
+        sched_raw = data.get("schedule") or {}
+        schedule = ArchiveSchedule(
+            enabled=bool(sched_raw.get("enabled", True)),
+            weekday=str(sched_raw.get("weekday", "saturday")).lower(),
+            hour=int(sched_raw.get("hour", 2)),
+            minute=int(sched_raw.get("minute", 0)),
+        )
+        return cls(
+            hot_db=str(data.get("hot_db", "data/hot.db")),
+            archive_db=data.get("archive_db", "data/archive.db"),
+            retention_days=int(data.get("retention_days", 7)),
+            batch_size=int(data.get("batch_size", 500)),
+            emergency_hot_rows=int(data.get("emergency_hot_rows", 20000)),
+            schedule=schedule,
+        )
+
+
+class TaskRepository(Protocol):
+    """Repository boundary allowing future swap from Dual-SQLite to PostgreSQL."""
+
+    def archive_expired(
+        self, *, retention_days: int | None = None, batch_size: int | None = None
+    ) -> dict[str, int]:
+        ...
+
+    def get_entity_history(
+        self, entity_key: str, *, domain: str | None = None
+    ) -> list[dict[str, Any]]:
+        ...
+
+    def list_queue_window(
+        self, *, since_ts: float, domain: str | None = None
+    ) -> list[dict[str, Any]]:
+        ...
+
+
+ARCHIVE_SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=OFF;
+
+CREATE TABLE IF NOT EXISTS job (
+    id TEXT PRIMARY KEY,
+    domain TEXT NOT NULL DEFAULT 'general',
+    entity_key TEXT,
+    task TEXT NOT NULL,
+    role TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    parent_id TEXT,
+    children_closed INTEGER NOT NULL DEFAULT 1,
+    priority INTEGER NOT NULL DEFAULT 50,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    same_attempt INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 1,
+    token TEXT,
+    lease_until REAL,
+    worker TEXT,
+    ready_at REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0,
+    artifact TEXT,
+    verdict TEXT,
+    feedback TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_arch_job_entity ON job(entity_key, domain, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_arch_job_domain_time ON job(domain, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_arch_job_task ON job(task);
+
+CREATE TABLE IF NOT EXISTS history (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    domain TEXT NOT NULL DEFAULT 'general',
+    entity_key TEXT,
+    attempt INTEGER NOT NULL,
+    event TEXT NOT NULL,
+    at REAL NOT NULL,
+    details TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_arch_history_job ON history(job_id, at ASC);
+CREATE INDEX IF NOT EXISTS idx_arch_history_entity ON history(entity_key, at ASC);
+
+CREATE TABLE IF NOT EXISTS evidence (
+    task_id TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    domain TEXT NOT NULL DEFAULT 'general',
+    entity_key TEXT,
+    step_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    evidence_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    uri TEXT,
+    excerpt TEXT,
+    sha256 TEXT,
+    created_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (task_id, ref)
+);
+
+CREATE INDEX IF NOT EXISTS idx_arch_evidence_entity ON evidence(entity_key, created_at DESC);
+"""
+
+
+class DualSqliteStorage:
+    """Manages fast operational hot.db + long-term archive.db via ATTACH DATABASE."""
+
+    def __init__(self, hot_db: sqlite3.Connection, archive_path: str | Path | None = None) -> None:
+        self.hot = hot_db
+        self.archive_path = str(archive_path) if archive_path else None
+        if self.archive_path and self.archive_path != ":memory:":
+            Path(self.archive_path).parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(self.archive_path) as arch_conn:
+                arch_conn.executescript(ARCHIVE_SCHEMA)
+
+    def should_run_scheduled_archive(
+        self, config: StorageConfig, now_utc: datetime | None = None
+    ) -> bool:
+        now = now_utc or datetime.now(timezone.utc)
+        hot_count = self.hot.execute("SELECT COUNT(*) FROM job").fetchone()[0]
+        if hot_count >= config.emergency_hot_rows:
+            return True
+        if not config.schedule.enabled:
+            return False
+        weekday_name = now.strftime("%A").lower()
+        return (
+            weekday_name == config.schedule.weekday.lower()
+            and now.hour == config.schedule.hour
+            and now.minute >= config.schedule.minute
+        )
+
+    def archive_expired(
+        self,
+        *,
+        retention_days: int = 7,
+        batch_size: int = 500,
+        now_ts: float | None = None,
+    ) -> dict[str, int]:
+        """Atomically move terminal jobs older than retention_days from hot.db to archive.db."""
+        if not self.archive_path or self.archive_path == ":memory:":
+            return {"jobs_moved": 0, "history_moved": 0, "evidence_moved": 0}
+        if retention_days < 0 or batch_size < 1:
+            raise ValueError("retention_days must be >= 0 and batch_size >= 1")
+
+        cutoff = (now_ts if now_ts is not None else time.time()) - (retention_days * 86400)
+        escaped_path = self.archive_path.replace("'", "''")
+        self.hot.execute(f"ATTACH DATABASE '{escaped_path}' AS arch")
+        try:
+            self.hot.execute("BEGIN IMMEDIATE")
+            try:
+                candidate_rows = self.hot.execute(
+                    """SELECT id, task FROM job
+                       WHERE state IN ('done', 'blocked')
+                         AND updated_at > 0
+                         AND updated_at < ?
+                       ORDER BY updated_at ASC
+                       LIMIT ?""",
+                    (cutoff, batch_size),
+                ).fetchall()
+                if not candidate_rows:
+                    self.hot.execute("COMMIT")
+                    return {"jobs_moved": 0, "history_moved": 0, "evidence_moved": 0}
+
+                job_ids = [row["id"] for row in candidate_rows]
+                placeholders = ",".join("?" for _ in job_ids)
+
+                self.hot.execute(
+                    f"""INSERT OR IGNORE INTO arch.job
+                        SELECT id, domain, entity_key, task, role, resource, phase,
+                               parent_id, children_closed, priority, payload, state,
+                               attempt, same_attempt, max_attempts, token, lease_until,
+                               worker, ready_at, created_at, updated_at, artifact,
+                               verdict, feedback
+                        FROM main.job WHERE id IN ({placeholders})""",
+                    job_ids,
+                )
+                hist_moved = self.hot.execute(
+                    f"""INSERT OR IGNORE INTO arch.history
+                        SELECT id, job_id, domain, entity_key, attempt, event, at, details
+                        FROM main.history WHERE job_id IN ({placeholders})""",
+                    job_ids,
+                ).rowcount
+                ev_moved = self.hot.execute(
+                    f"""INSERT OR IGNORE INTO arch.evidence
+                        SELECT task_id, ref, domain, entity_key, step_id, attempt,
+                               evidence_id, type, uri, excerpt, sha256, created_at
+                        FROM main.evidence WHERE step_id IN ({placeholders})""",
+                    job_ids,
+                ).rowcount
+
+                self.hot.execute(
+                    f"DELETE FROM main.history WHERE job_id IN ({placeholders})", job_ids
+                )
+                self.hot.execute(
+                    f"DELETE FROM main.evidence WHERE step_id IN ({placeholders})", job_ids
+                )
+                self.hot.execute(
+                    f"""DELETE FROM main.dependency
+                        WHERE job_id IN ({placeholders}) OR predecessor IN ({placeholders})""",
+                    [*job_ids, *job_ids],
+                )
+                jobs_deleted = self.hot.execute(
+                    f"DELETE FROM main.job WHERE id IN ({placeholders})", job_ids
+                ).rowcount
+
+                self.hot.execute("COMMIT")
+                return {
+                    "jobs_moved": jobs_deleted,
+                    "history_moved": hist_moved,
+                    "evidence_moved": ev_moved,
+                }
+            except BaseException:
+                self.hot.execute("ROLLBACK")
+                raise
+        finally:
+            self.hot.execute("DETACH DATABASE arch")
+
+    def get_entity_history(
+        self, entity_key: str, *, domain: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Query complete timeline of a business entity (order, URL, mail thread) across hot + archive."""
+        params: list[Any] = [entity_key]
+        domain_filter = ""
+        if domain:
+            domain_filter = " AND domain = ?"
+            params.append(domain)
+
+        if not self.archive_path or self.archive_path == ":memory:":
+            rows = self.hot.execute(
+                f"""SELECT 'hot' AS source, id, domain, entity_key, task, role, phase,
+                           state, attempt, verdict, created_at, updated_at, artifact
+                    FROM job WHERE entity_key = ?{domain_filter}
+                    ORDER BY created_at DESC""",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        escaped_path = self.archive_path.replace("'", "''")
+        self.hot.execute(f"ATTACH DATABASE '{escaped_path}' AS arch")
+        try:
+            rows = self.hot.execute(
+                f"""SELECT 'hot' AS source, id, domain, entity_key, task, role, phase,
+                           state, attempt, verdict, created_at, updated_at, artifact
+                    FROM main.job WHERE entity_key = ?{domain_filter}
+                    UNION ALL
+                    SELECT 'archive' AS source, id, domain, entity_key, task, role, phase,
+                           state, attempt, verdict, created_at, updated_at, artifact
+                    FROM arch.job WHERE entity_key = ?{domain_filter}
+                    ORDER BY created_at DESC""",
+                [*params, *params],
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            self.hot.execute("DETACH DATABASE arch")
+
+    def list_queue_window(
+        self, *, since_ts: float, domain: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Unified query across hot.db and archive.db for a given time window (e.g. last 1 year)."""
+        params: list[Any] = [since_ts]
+        domain_filter = ""
+        if domain:
+            domain_filter = " AND domain = ?"
+            params.append(domain)
+
+        if not self.archive_path or self.archive_path == ":memory:":
+            rows = self.hot.execute(
+                f"""SELECT 'hot' AS source, id, domain, entity_key, task, role, state,
+                           attempt, verdict, ready_at, created_at, updated_at
+                    FROM job WHERE created_at >= ?{domain_filter}
+                    ORDER BY created_at DESC""",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        escaped_path = self.archive_path.replace("'", "''")
+        self.hot.execute(f"ATTACH DATABASE '{escaped_path}' AS arch")
+        try:
+            rows = self.hot.execute(
+                f"""SELECT 'hot' AS source, id, domain, entity_key, task, role, state,
+                           attempt, verdict, ready_at, created_at, updated_at
+                    FROM main.job WHERE created_at >= ?{domain_filter}
+                    UNION ALL
+                    SELECT 'archive' AS source, id, domain, entity_key, task, role, state,
+                           attempt, verdict, ready_at, created_at, updated_at
+                    FROM arch.job WHERE created_at >= ?{domain_filter}
+                    ORDER BY created_at DESC""",
+                [*params, *params],
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            self.hot.execute("DETACH DATABASE arch")
