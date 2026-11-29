@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from queue import SimpleQueue
 import re
 import subprocess
 import sys
@@ -91,9 +92,11 @@ def _keep_lease(database: Path, job: dict):
 
     def renew() -> None:
         try:
+            if stopped.wait(LEASE_SECONDS / 3):
+                return
             with Coordinator(str(database)) as connection:
-                while not stopped.wait(LEASE_SECONDS / 3):
-                    if not connection.renew(job["id"], job["token"], LEASE_SECONDS):
+                while connection.renew(job["id"], job["token"], LEASE_SECONDS):
+                    if stopped.wait(LEASE_SECONDS / 3):
                         return
         except Exception:
             LOG.exception("Could not renew lease for %s", job["id"])
@@ -114,13 +117,41 @@ def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int
     with coordinator_lock(database), Coordinator(str(database)) as queue:
         handler = _load_handler(handler_spec)
         _recover_managed_jobs(queue, retry_key)
-        while (job := queue.claim(worker, LEASE_SECONDS)) is not None:
-            with _keep_lease(database, job):
-                handler(queue, job)
-            stored = queue.get_job(job["id"])
-            if stored and stored["state"] == "running" and stored["token"] == job["token"]:
-                # Let the lease expire instead of guessing whether an action took effect.
-                raise RuntimeError(f"Handler did not settle job {job['id']}")
+        active: set[Thread] = set()
+        failures: SimpleQueue[BaseException] = SimpleQueue()
+        changed = Event()
+
+        def run_job(job: dict) -> None:
+            try:
+                with Coordinator(str(database)) as connection, _keep_lease(database, job):
+                    handler(connection, job)
+                    stored = connection.get_job(job["id"])
+                    if stored and stored["state"] == "running" and stored["token"] == job["token"]:
+                        # Let the lease expire when the outcome is unknown.
+                        raise RuntimeError(f"Handler did not settle job {job['id']}")
+            except BaseException as exc:
+                failures.put(exc)
+            finally:
+                changed.set()
+
+        try:
+            while failures.empty():
+                changed.clear()
+                active = {thread for thread in active if thread.is_alive()}
+                job = queue.claim(worker, LEASE_SECONDS)
+                if job is not None:
+                    thread = Thread(target=run_job, args=(job,), name=f"queue-job-{job['id']}")
+                    active.add(thread)
+                    thread.start()
+                elif active:
+                    changed.wait(0.1)
+                else:
+                    break
+        finally:
+            for thread in active:
+                thread.join()
+        if not failures.empty():
+            raise failures.get()
     return 0
 
 

@@ -8,7 +8,7 @@ import time
 from unittest import TestCase
 
 from core.coordinator import Coordinator
-from core.storage import StorageConfig, uuid7
+from core.storage import ARCHIVE_SCHEMA, StorageConfig, uuid7
 
 
 def _close_queue(queue: Coordinator) -> None:
@@ -213,6 +213,46 @@ class DualSqliteStorageTests(TestCase):
                 self.assertEqual(db.execute("SELECT evidence_id FROM evidence").fetchone(), ("e1",))
                 history_columns = {row[1] for row in db.execute("PRAGMA table_info(history)")}
                 self.assertIn("seq", history_columns)
+
+    def test_evidence_survives_reference_reuse_on_retry_and_archive(self):
+        with TemporaryDirectory() as tmp:
+            hot, archive = (str(Path(tmp) / name) for name in ("hot.db", "archive.db"))
+            old_archive = ARCHIVE_SCHEMA.replace(
+                "PRIMARY KEY (task_id, step_id, attempt, ref)", "PRIMARY KEY (task_id, ref)",
+            )
+            with closing(sqlite3.connect(archive)) as db:
+                db.executescript(old_archive)
+                db.execute(
+                    """INSERT INTO evidence(task_id,ref,step_id,attempt,evidence_id,type)
+                       VALUES ('old','previous#0','previous',1,'already-archived','log')"""
+                )
+                db.commit()
+
+            with Coordinator(hot, archive_path=archive,
+                             storage_config=StorageConfig(archive_enabled=True)) as queue:
+                queue.enqueue(id="step", task="task", role="analyst", resource="cpu",
+                              phase="specialist", payload={}, max_attempts=3)
+                for attempt in (1, 2):
+                    claimed = queue.claim("worker")
+                    self.assertEqual(claimed["attempt"], attempt)
+                    queue.register_evidence(
+                        "task", "step", attempt,
+                        [{"ref": "step#0", "attempt": attempt, "id": f"e{attempt}", "type": "log"}],
+                    )
+                    verdict = "NESPLNĚNO" if attempt == 1 else "SPLNĚNO"
+                    self.assertTrue(queue.finish("step", claimed["token"], {}, verdict=verdict))
+                    queue.db.execute("UPDATE job SET ready_at=0 WHERE id='step'")
+                self.assertEqual(
+                    [(item["attempt"], item["evidence_id"]) for item in queue.evidence("task")],
+                    [(1, "e1"), (2, "e2")],
+                )
+                moved = queue.archive_expired(now_ts=time.time() + 30 * 86400)
+                self.assertEqual(moved["evidence_moved"], 2)
+            with closing(sqlite3.connect(archive)) as db:
+                rows = db.execute(
+                    "SELECT evidence_id FROM evidence ORDER BY task_id, attempt"
+                ).fetchall()
+                self.assertEqual(rows, [("already-archived",), ("e1",), ("e2",)])
 
     def test_domain_isolation_and_year_queue_window(self):
         with TemporaryDirectory() as tmp:

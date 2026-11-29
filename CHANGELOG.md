@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.0
+
+- Společný SQLite koordinátor vybírá připravené úlohy podle priority,
+  plánovaného času a pořadí vytvoření. Současnou práci omezuje podle
+  kapacity rolí, prostředků a zámků sdílených entit.
+- Přidán procesní vstup pro probouzení fronty, jedinou instanci nad
+  databází, obnovu po restartu a periodický běh z plánovače OS.
+- Databáze šablony a Web Testera z řady 2.2 lze migrovat při zachování
+  úloh, historie a důkazů. Opakování ukládá důkazy podle čísla pokusu.
+- Přesun do archivu je výchozím nastavením vypnutý.
+
 ## 2.2.0
 
 - Rozšířen katalog webových scénářů na 24 položek a doplněno devět kontrol

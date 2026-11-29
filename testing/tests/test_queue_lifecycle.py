@@ -13,12 +13,14 @@ from core.queue_lifecycle import coordinator_lock
 
 HANDLER_SOURCE = """
 import json
+import os
 from pathlib import Path
 import time
 
 def handle(queue, job):
     payload = json.loads(job["payload"])
     marker = Path(payload["marker"])
+    marker.with_name(job["id"] + ".pid").write_text(str(os.getpid()), encoding="utf-8")
     with marker.open("a", encoding="utf-8") as output:
         output.write(job["id"] + "\\n")
     if payload.get("hold") and job["attempt"] == 1:
@@ -93,16 +95,34 @@ class QueueLifecycleTests(TestCase):
             self.wait_until(lambda: self.recorded() == ["first"])
             queue.enqueue(**self.job("second"))
             competing = self.start_drain()
-            self.wait_until(lambda: competing.poll() is None)
-            # With spare capacity, a second live dispatcher would run the second job.
-            time.sleep(0.25)
-            self.assertEqual(self.recorded(), ["first"])
-            self.assertEqual(queue.get_job("second")["state"], "pending")
-            self.release.touch()
             self.wait_until(lambda: queue.get_job("second")["state"] == "done")
+            self.assertIsNone(competing.poll())
+            self.assertEqual(
+                (self.directory / "first.pid").read_text(encoding="utf-8"),
+                (self.directory / "second.pid").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(queue.get_job("first")["state"], "running")
+            self.release.touch()
             output = competing.communicate(timeout=10)[0]
             self.assertEqual(competing.returncode, 0, output)
             self.assertEqual(self.recorded(), ["first", "second"])
+
+    def test_cpu_runs_alongside_llm_and_reduced_capacity_waits(self):
+        with Coordinator(str(self.database)) as queue:
+            queue.configure(2, resources={"llm": 1, "verify_cpu": 1}, reserve_verify_cpu=True)
+            queue.enqueue(**(self.job("model", hold=True) | {"resource": "llm"}))
+            queue.enqueue(**(self.job("cpu", hold=True) | {"resource": "verify_cpu"}))
+            process = self.start_drain()
+            self.wait_until(lambda: set(self.recorded()) == {"model", "cpu"})
+            queue.configure(1)
+            queue.enqueue(**self.job("later"))
+            self.assertEqual(queue.get_job("model")["state"], "running")
+            self.assertEqual(queue.get_job("cpu")["state"], "running")
+            self.assertEqual(queue.get_job("later")["state"], "pending")
+            self.release.touch()
+            output = process.communicate(timeout=10)[0]
+            self.assertEqual(process.returncode, 0, output)
+            self.assertEqual(queue.get_job("later")["state"], "done")
 
     def test_enqueue_during_shutdown_is_processed_after_lock_release(self):
         with Coordinator(str(self.database)) as queue:

@@ -1,7 +1,7 @@
 """Central time-ordered storage abstraction and serverless Dual-SQLite engine (Hot + Archive)."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import os
@@ -147,11 +147,38 @@ CREATE TABLE IF NOT EXISTS evidence (
     excerpt TEXT,
     sha256 TEXT,
     created_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (task_id, ref)
+    PRIMARY KEY (task_id, step_id, attempt, ref)
 );
 
 CREATE INDEX IF NOT EXISTS idx_arch_evidence_entity ON evidence(entity_key, created_at DESC);
 """
+
+
+def apply_schema(connection: sqlite3.Connection, schema: str) -> None:
+    # sqlite3.executescript would commit the caller's transaction.
+    statement = ""
+    for line in schema.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            connection.execute(statement)
+            statement = ""
+
+
+@contextmanager
+def upgrade_evidence_key(connection: sqlite3.Connection):
+    key = {row[1] for row in connection.execute("PRAGMA table_info(evidence)") if row[5]}
+    migrate = key == {"task_id", "ref"}
+    if migrate:
+        connection.execute("DROP VIEW IF EXISTS v_evidence_overview")
+        connection.execute("DROP INDEX IF EXISTS idx_arch_evidence_entity")
+        connection.execute("ALTER TABLE evidence RENAME TO evidence_before_attempt_key")
+    yield
+    if migrate:
+        fields = "task_id,ref,domain,entity_key,step_id,attempt,evidence_id,type,uri,excerpt,sha256,created_at"
+        connection.execute(
+            f"INSERT INTO evidence ({fields}) SELECT {fields} FROM evidence_before_attempt_key"
+        )
+        connection.execute("DROP TABLE evidence_before_attempt_key")
 
 
 class DualSqliteStorage:
@@ -167,7 +194,10 @@ class DualSqliteStorage:
         if self.archive_path and self.archive_path != ":memory:":
             Path(self.archive_path).parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.archive_path)) as arch_conn:
-                arch_conn.executescript(ARCHIVE_SCHEMA)
+                with arch_conn:
+                    arch_conn.execute("BEGIN IMMEDIATE")
+                    with upgrade_evidence_key(arch_conn):
+                        apply_schema(arch_conn, ARCHIVE_SCHEMA)
 
     def should_run_scheduled_archive(
         self, config: StorageConfig, now_utc: datetime | None = None
