@@ -1,0 +1,116 @@
+task_id: web-extended-audit-01
+domain: web_tester
+entity_key: example.invalid
+language: cs
+urls_file: tasks/web_1/urls.txt
+coordinator:
+  mode: fixed
+queue:
+  parallelism: 2
+  paused: false
+  reserve_verify_cpu: false
+  roles:
+    overovatel: 2
+    tester_webu: 1
+  resources:
+    browser: 1
+    verify_cpu: 1
+    llm: 1
+sample_templates:
+  - "https://example.invalid/"
+  - "https://example.invalid/produkt/"
+  - "https://example.invalid/kategorie/"
+  - "https://example.invalid/kontakt/"
+checks:
+  c1_responsiveness:
+    catalog:
+      block_id: C1
+      scenario_ids: [UX-A11Y-02, UX-WIKI-06]
+      coverage: partial
+      scope: "Přetékání a viditelnost prvků ve vybraných rozměrech."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    viewports:
+      - { name: mobile, width: 390, height: 844 }
+      - { name: tablet, width: 768, height: 1024 }
+      - { name: desktop, width: 1440, height: 900 }
+    mobile_overflow_fail_px: 10
+  c2_translation_typography:
+    catalog:
+      block_id: C2
+      scenario_ids: [UX-L10N-03]
+      coverage: partial
+      scope: "Kódování, zástupný text a nepřeložené bloky."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    untranslated_fail_ratio: 0.20
+    max_orphan_clicks_warn: 4
+    layer2_llm:
+      enabled: false
+      only_when_anomaly: true
+      model: qwen3.5:4b
+  c3_forms:
+    catalog:
+      block_id: C3
+      scenario_ids: [WEB-FORM-01, WEB-FORM-02, UX-A11Y-01]
+      coverage: partial
+      scope: "Inventura a povolená validace; přístupnost jen s příslušným důkazem."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    interactive_validation_playwright: false
+    submit_live_data: false
+  d1_links:
+    catalog:
+      block_id: D1
+      scenario_ids: [SEO-LINK-01]
+      coverage: partial
+      scope: "Dostupnost odkazů a kotev."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    max_redirects_warn: 1
+    max_redirects_fail: 5
+    request_timeout_s: 8
+  d2_form_security:
+    catalog:
+      block_id: D2
+      scenario_ids: [WEB-FORM-04]
+      coverage: partial
+      scope: "Pasivní signály, bez závěru o serverové ochraně."
+    enabled: true
+    required: false
+    depends_on: [c3_forms]
+    passive_only: true
+  e1_ux_audit:
+    catalog:
+      block_id: E1
+      scenario_ids: [WEB-NAV-01, WEB-ERR-01, UX-WIKI-06]
+      coverage: partial
+      scope: "Navigace, chybová stránka a mobilní ovládání."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    min_touch_target_px: 32
+  e2_content_architecture:
+    catalog:
+      block_id: E2
+      scenario_ids: [SEO-TECH-06]
+      coverage: partial
+      scope: "Dohledatelnost a hloubka prokliku."
+    enabled: true
+    required: false
+    depends_on: [d1_links]
+    max_click_depth_warn: 4
+  e3_cross_browser:
+    catalog:
+      block_id: E3
+      scenario_ids: [WEB-UX-01]
+      coverage: partial
+      scope: "Srovnání průchodu mezi dostupnými jádry."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    browsers_sequential: ["chromium", "firefox", "webkit"]

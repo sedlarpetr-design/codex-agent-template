@@ -1,0 +1,243 @@
+"""Queue integration for WEB-MAP-00, WEB-CAPTURE-00 and catalogue scenarios."""
+
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+
+from .capture import collect_snapshot, plan, read_blob, scoped_url, snapshot_ref
+from .scenarios import evaluate, load_catalog
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _ref(value):
+    return sha256(_canonical(value)).hexdigest()
+
+
+def build_map(scope, inventory, *, coverage, previous=None, artifacts=()):
+    if not isinstance(coverage, dict) or not coverage or not inventory:
+        raise ValueError("A map requires observed coverage and a nonempty inventory")
+    urls = {}
+    for row in inventory:
+        url = scoped_url(row["url"], scope)
+        if url in urls or not row.get("source") or not row.get("status"):
+            raise ValueError("A mapped URL must have a unique identity, source and observed status")
+        urls[url] = row
+    if previous and any(previous["scope"][key] != scope[key] for key in ("site_id", "environment")):
+        raise ValueError("Baseline map belongs to a different site or environment")
+    before = set(previous["urls"]) if previous else None
+    after = set(urls)
+    baseline = None if before is None else {
+        "added": sorted(after - before), "removed": sorted(before - after), "common": sorted(after & before),
+    }
+    snapshot = "\n".join(sorted(urls)) + "\n"
+    accepted = [row for row in artifacts if row.get("url") in urls
+                and row.get("kind") == "html"
+                and all(row.get(key) == scope[key] for key in ("site_id", "environment", "run_id"))]
+    payload = {"schema_version": 1, "scope": scope, "urls": sorted(urls), "inventory": urls,
+               "artifacts": accepted,
+               "capture_coverage": coverage, "baseline": baseline, "snapshot_text": snapshot,
+               "snapshot_sha256": sha256(snapshot.encode("utf-8")).hexdigest(),
+               "captured_at": datetime.now(timezone.utc).isoformat()}
+    return {**payload, "map_ref": _ref(payload)}
+
+
+def enqueue_map(queue, identity, scope, inventory, *, coverage, previous=None, artifacts=()):
+    return queue.enqueue(
+        id=identity, task=identity, role="web_capture", resource="cpu", phase="specialist",
+        domain="web_tester", payload={"kind": "WEB-MAP-00", "scope": scope,
+            "inventory": inventory, "coverage": coverage, "previous": previous, "artifacts": list(artifacts)},
+    )
+
+
+def enqueue_capture(queue, scope, requests, *, map_job_id=None, prior_capture_ids=()):
+    merged = plan(requests, scope)
+    required_scope = ("site_id", "environment", "run_id")
+    if any(not isinstance(scope.get(key), str) or not scope[key] for key in required_scope):
+        raise ValueError("Capture requires site, environment and run identifiers")
+    scope = dict(scope)
+    scope["allowed_hosts"] = sorted(set(scope["allowed_hosts"]))
+    if map_job_id:
+        site_map = _completed_artifact(queue, map_job_id)
+        map_ref = site_map.get("map_ref")
+        if map_ref != _ref({k: v for k, v in site_map.items() if k != "map_ref"}):
+            raise ValueError("Map checksum mismatch")
+        if any(site_map["scope"][key] != scope[key] for key in required_scope):
+            raise ValueError("Map and capture scope do not match")
+        if not {item["url"] for item in merged} <= set(site_map["urls"]):
+            raise ValueError("Capture URL is not in the pinned map")
+        scope["map_ref"] = site_map["map_ref"]
+    elif scope.get("map_ref"):
+        raise ValueError("Supply the pinned map together with its reference")
+    payload = {"kind": "WEB-CAPTURE-00", "scope": scope, "requirements": merged,
+               "prior_capture_ids": sorted(set(prior_capture_ids)), "map_job_id": map_job_id}
+    identity = "capture-" + _ref({key: payload[key] for key in ("scope", "requirements")})
+    try:
+        queue.enqueue(id=identity, task=identity, role="web_capture",
+                      resource="browser" if any(
+                          {"rendered_dom", "screenshot"} & set(item["kinds"]) or item["profile"] != "default"
+                          for item in merged
+                      ) else "cpu",
+                      phase="specialist", payload=payload, domain="web_tester", entity_key=identity,
+                      depends_on=[(map_job_id, True)] if map_job_id else ())
+    except sqlite3.IntegrityError:
+        existing = queue.get_job(identity)
+        if not existing:
+            raise
+        saved = json.loads(existing["payload"])
+        if any(saved.get(key) != payload[key] for key in ("kind", "scope", "requirements")):
+            raise
+    return identity
+
+
+def _check_test_submission(context):
+    if (not all(context.get(key) is True for key in ("authorized_test_form", "isolated_recipient"))
+            or not isinstance(context.get("correlation_id"), str) or not context["correlation_id"].strip()):
+        raise ValueError("Test submission requires an isolated recipient and correlation identity")
+
+
+def enqueue_interaction(queue, descriptor, *, capture_id=None):
+    required = ("environment", "run_id", "profile", "action", "expected")
+    if any(key not in descriptor for key in required):
+        raise ValueError("Interaction descriptor is missing its provenance")
+    if descriptor["action"] == "submit":
+        _check_test_submission(descriptor)
+    payload = {"kind": "web_interaction", "descriptor": descriptor, "capture_id": capture_id}
+    identity = "interaction-" + _ref(payload)
+    try:
+        queue.enqueue(id=identity, task=identity, role="web_capture", resource="browser",
+                      phase="specialist", domain="web_tester", payload=payload,
+                      max_attempts=1, depends_on=[(capture_id, True)] if capture_id else ())
+    except sqlite3.IntegrityError:
+        existing = queue.get_job(identity)
+        if not existing or json.loads(existing["payload"]) != payload:
+            raise
+    return identity
+
+
+def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, capture_id=None,
+                     variant=None, profile_context=None, priority=50, interaction_id=None):
+    definition = load_catalog()[scenario_id]
+    if variant and variant not in definition.get("variants", ()):
+        raise ValueError("Unknown scenario variant")
+    if definition.get("capture") and not capture_id:
+        raise ValueError("Scenario requires a capture dependency")
+    if scenario_id == "WEB-FORM-03":
+        _check_test_submission(profile_context or {})
+    return queue.enqueue(
+        id=identity, task=identity, role="overovatel", resource="verify_cpu", phase="verify_cpu",
+        priority=priority, domain="web_tester",
+        depends_on=[(ref, True) for ref in dict.fromkeys((capture_id, interaction_id)) if ref],
+        payload={"kind": "web_scenario", "scenario_id": scenario_id, "applicable": applicable,
+                 "observations": observations, "capture_id": capture_id, "variant": variant,
+                 "interaction_id": interaction_id},
+    )
+
+
+def _completed_artifact(queue, identity):
+    row = queue.get_job(identity)
+    if row is None or row["state"] != "done" or row["verdict"] != "SPLNĚNO":
+        raise ValueError("Job has no committed artifact")
+    return json.loads(row["artifact"])
+
+
+def read_snapshot(queue, capture_id):
+    manifest = _completed_artifact(queue, capture_id)
+    ref = manifest.get("snapshot_ref")
+    content = {k: v for k, v in manifest.items() if k != "snapshot_ref"}
+    if snapshot_ref(content) != ref:
+        raise ValueError("Snapshot checksum mismatch")
+    return manifest
+
+
+def resolve_artifact(root, manifest, url, profile, kind):
+    for row in manifest["artifacts"]:
+        if (row["url"], row["profile"], row["kind"]) == (url, profile, kind):
+            return read_blob(root, row["sha256"])
+    raise ValueError("Requested evidence is absent from snapshot")
+
+
+def enqueue_block(queue, identity, block_id, *, capture_id, observation):
+    return queue.enqueue(
+        id=identity, task=identity, role="overovatel", resource="verify_cpu", phase="verify_cpu",
+        domain="web_tester", depends_on=[(capture_id, True)],
+        payload={"kind": "web_block", "block_id": block_id, "capture_id": capture_id,
+                 "observation": observation},
+    )
+
+
+def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None, interact=None):
+    payload = json.loads(job["payload"])
+    if payload["kind"] == "WEB-MAP-00":
+        result = build_map(payload["scope"], payload["inventory"], coverage=payload["coverage"],
+                           previous=payload["previous"], artifacts=payload["artifacts"])
+        return queue.finish(job["id"], job["token"], result, verdict="SPLNĚNO")
+
+    if payload["kind"] == "WEB-CAPTURE-00":
+        prior = _completed_artifact(queue, payload["map_job_id"])["artifacts"] if payload["map_job_id"] else []
+        for identity in payload["prior_capture_ids"]:
+            try:
+                prior.extend(read_snapshot(queue, identity)["artifacts"])
+            except ValueError:
+                continue
+        manifest = collect_snapshot(
+            Path(artifact_root), payload["scope"], payload["requirements"],
+            lambda url, profile, kinds: collect(payload["scope"], url, profile, kinds), prior,
+        )
+        # A snapshot is visible to dependents only through token-checked SQLite completion.
+        return queue.finish(job["id"], job["token"], manifest, verdict="SPLNĚNO")
+
+    manifest = read_snapshot(queue, payload["capture_id"]) if payload.get("capture_id") else None
+    if payload["kind"] == "web_interaction":
+        if interact is None:
+            raise ValueError("No trusted interaction collector was configured")
+        observed = interact(payload["descriptor"], manifest)
+        if not isinstance(observed, dict):
+            raise TypeError("The interaction collector must return named observations")
+        result = {"descriptor": payload["descriptor"], "observations": observed,
+                  "snapshot_ref": manifest["snapshot_ref"] if manifest else None}
+        return queue.finish(job["id"], job["token"], result, verdict="SPLNĚNO")
+
+    if payload["kind"] == "web_block":
+        from .suite import evaluate_block
+
+        observation = observe(payload, manifest) if observe else payload["observation"]
+        result = evaluate_block(payload["block_id"], **observation)
+    elif payload["kind"] == "web_scenario":
+        definition = load_catalog()[payload["scenario_id"]]
+        if payload["variant"] in definition.get("map_when", ()) and not (
+            manifest and manifest["scope"].get("map_ref")
+        ):
+            raise ValueError("Mapped scenario requires a pinned map in its capture")
+        if payload.get("interaction_id"):
+            record = _completed_artifact(queue, payload["interaction_id"])
+            if record["snapshot_ref"] != (manifest["snapshot_ref"] if manifest else None):
+                raise ValueError("Interaction record belongs to a different snapshot")
+            payload["interaction"] = record
+        if observe:
+            observations = observe(payload, manifest)
+        else:
+            observations = payload["observations"] or payload.get("interaction", {}).get("observations", {})
+        reviewed = None
+        if job["phase"] == "verify_content" and review is not None:
+            requested = payload["verify_cpu"]["content_review"]
+            reviewed = review(requested)
+        result = evaluate(payload["scenario_id"], definition, payload["applicable"],
+                          observations, reviewed=reviewed)
+    else:
+        raise ValueError("Unknown web audit job type")
+
+    if manifest:
+        result["snapshot_ref"] = manifest["snapshot_ref"]
+    result["retry_class"] = "none"
+    if job["phase"] == "verify_content":
+        return queue.finish_verification(job["id"], job["token"], result, result["verdict"])
+    review_ids = {item["criterion_id"] for item in result.get("content_review", ())}
+    open_ids = {item["criterion_id"] for item in result.get("criteria", ())
+                if item["verdict"] == "NEOVĚŘENO"}
+    readiness = "ready" if review is not None and review_ids and review_ids == open_ids else "not_needed"
+    return queue.advance_after_verify_cpu(job["id"], job["token"], readiness, result)

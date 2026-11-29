@@ -61,3 +61,5 @@ odvozovány z verdiktu kvality.
 Verzi najdeš v [VERSION](VERSION). Historii změn obsahuje
 [CHANGELOG.md](CHANGELOG.md); plán a původní Codex přejímky jsou v
 [docs/ROADMAP.md](docs/ROADMAP.md).
+
+Volitelné webové kontroly, sběr a scénáře popisuje [návod ke společným webovým kontrolám](docs/WEB_AUDIT.md).
