@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 import gc
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -139,6 +141,78 @@ class DualSqliteStorageTests(TestCase):
                 self.assertEqual({row["source"] for row in timeline}, {"hot", "archive"})
             finally:
                 _close_queue(queue)
+
+    def test_legacy_schemas_preserve_jobs_evidence_and_worker_tokens_on_reopen(self):
+        fixtures = Path(__file__).with_name("fixtures")
+        for filename, lease_column in (
+            ("queue_v2_2_schema.sql", "lease_until"),
+            ("web_tester_v22_queue_schema.sql", "deadline"),
+        ):
+            with self.subTest(filename=filename), TemporaryDirectory() as tmp:
+                hot = str(Path(tmp) / "hot.db")
+                with closing(sqlite3.connect(hot)) as db:
+                    db.executescript((fixtures / filename).read_text(encoding="utf-8"))
+                    db.execute(
+                        f"""INSERT INTO job(id,task,role,resource,phase,payload,state,attempt,
+                                           max_attempts,token,{lease_column},worker)
+                             VALUES ('running','task','worker','cpu','specialist','{{}}',
+                                     'running',1,3,'legacy-token',1,'old-worker')"""
+                    )
+                    db.execute(
+                        """INSERT INTO job(id,task,role,resource,phase,payload,max_attempts)
+                           VALUES ('waiting','other','worker','cpu','specialist','{}',3)"""
+                    )
+                    db.execute("INSERT INTO dependency VALUES ('waiting','running',1)")
+                    db.execute(
+                        """INSERT INTO history(job_id,attempt,event,at,details)
+                           VALUES ('running',1,'claimed',1,'old-worker')"""
+                    )
+                    db.execute(
+                        """INSERT INTO evidence(task_id,ref,step_id,attempt,evidence_id,type,uri)
+                           VALUES ('task','r1','running',1,'e1','log','log.json')"""
+                    )
+                    db.commit()
+
+                with Coordinator(hot) as queue:
+                    job = queue.get_job("running")
+                    self.assertEqual((job["domain"], job["state"], job["token"], job["lease_until"]),
+                                     ("general", "running", "legacy-token", 1))
+                    self.assertEqual(queue.evidence("task")[0]["evidence_id"], "e1")
+                    self.assertEqual(queue.history("running")[0]["event"], "claimed")
+                    self.assertIsNone(queue.claim("new-worker"))
+                    self.assertFalse(queue.finish("running", "legacy-token", {}))
+                    self.assertFalse(queue.recover("running", "legacy-token", stopped=False, safe_to_retry=True))
+                    self.assertTrue(queue.recover("running", "legacy-token", stopped=True, safe_to_retry=True))
+                    self.assertIsNone(queue.db.execute("PRAGMA foreign_key_check").fetchone())
+
+                with Coordinator(hot) as reopened:
+                    self.assertEqual(reopened.get_job("running")["state"], "pending")
+                    self.assertEqual(reopened.evidence("task")[0]["evidence_id"], "e1")
+                    self.assertEqual(
+                        sum(row["event"] == "claimed" for row in reopened.history("running")), 1
+                    )
+                    self.assertEqual(reopened.db.execute("SELECT COUNT(*) FROM dependency").fetchone()[0], 1)
+
+    def test_failed_migration_rolls_back_legacy_schema(self):
+        fixture = Path(__file__).with_name("fixtures") / "queue_v2_2_schema.sql"
+        with TemporaryDirectory() as tmp:
+            hot = str(Path(tmp) / "hot.db")
+            with closing(sqlite3.connect(hot)) as db:
+                db.executescript(fixture.read_text(encoding="utf-8"))
+                db.execute("PRAGMA foreign_keys=OFF")
+                db.execute(
+                    """INSERT INTO evidence(task_id,ref,step_id,attempt,evidence_id,type)
+                       VALUES ('task','r1','missing',1,'e1','log')"""
+                )
+                db.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                Coordinator(hot)
+            with closing(sqlite3.connect(hot)) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(job)")}
+                self.assertNotIn("domain", columns)
+                self.assertEqual(db.execute("SELECT evidence_id FROM evidence").fetchone(), ("e1",))
+                history_columns = {row[1] for row in db.execute("PRAGMA table_info(history)")}
+                self.assertIn("seq", history_columns)
 
     def test_domain_isolation_and_year_queue_window(self):
         with TemporaryDirectory() as tmp:
