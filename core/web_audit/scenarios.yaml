@@ -1,0 +1,74 @@
+schema_version: 1
+queue: shared
+scenarios:
+  WEB-NAV-01:
+    source: interaction
+    criteria: {C1: destination_reached_by_navigation, C2: correct_destination}
+  WEB-UX-03:
+    source: interaction
+    criteria: {C1: isolated_direct_url, C2: history_and_reload}
+  WEB-UX-02:
+    source: interaction
+    criteria: {C1: delay_and_failure_state, C2: recovery}
+  UX-WIKI-09:
+    source: interaction
+    content_review: [C2]
+    criteria: {C1: keyboard_destination, C2: visible_focus, C3: keyboard_exit}
+  UX-WIKI-01:
+    source: interaction
+    variants: [basic, mapped, typo_recovery]
+    map_when: [mapped]
+    criteria: {C1: expected_results, C2: correct_detail, C3: filters_retained, C4: typo_response}
+    conditional: {C3: profile_requires_filter_retention, C4: typo_recovery}
+  WEB-ASSET-01:
+    source: capture
+    capture: [http, file]
+    criteria: {C1: correct_readable_file, C2: revision_and_language}
+    conditional: {C2: profile_requires_revision_or_language}
+  SEO-TECH-03:
+    source: capture
+    capture: [html, rendered_dom]
+    variants: [sample, mapped]
+    map_when: [mapped]
+    criteria: {C1: rendered_main_content, C2: expected_href}
+  SEO-MIG-01:
+    source: capture
+    capture: [http, html]
+    criteria: {C1: migration_target, C2: redirect_chain, C3: current_links_and_sitemap}
+  SEO-CONTENT-01:
+    source: capture
+    capture: [html]
+    content_review: [C1, C2]
+    criteria: {C1: intent_alignment, C2: required_information}
+  WEB-PERF-01:
+    source: measurement
+    variants: [baseline, regression, budget]
+    criteria: {C1: measurement_provenance, C2: performance_budget}
+    conditional: {C2: profile_requires_comparison}
+  UX-A11Y-03:
+    source: interaction
+    criteria: {C1: correct_status_message, C2: programmatic_availability}
+  UX-A11Y-04:
+    source: rendering
+    capture: [rendered_dom, screenshot]
+    criteria: {C1: measured_contrast}
+  UX-LANG-01:
+    source: interaction
+    variants: [basic, mapped]
+    map_when: [mapped]
+    criteria: {C1: switch_direction, C2: equivalent_target, C3: explained_fallback}
+    conditional: {C3: approved_fallback}
+  WEB-FORM-01:
+    source: interaction
+    variants: [basic, multilingual_mobile, validation]
+    criteria: {C1: form_target, C2: form_language_and_market, C3: authorized_validation}
+    conditional: {C2: multilingual_mobile, C3: authorized_validation}
+  WEB-FORM-03:
+    source: interaction
+    requires: [authorized_test_form, isolated_recipient, correlation_id]
+    criteria: {C1: submission_confirmation, C2: exactly_one_receipt}
+  UX-WIKI-02:
+    source: interaction
+    variants: [basic, sold_out_recovery]
+    criteria: {C1: variant_identity, C2: expected_price_and_availability, C3: purchase_control, C4: suitable_replacement}
+    conditional: {C4: sold_out_recovery}

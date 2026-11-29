@@ -1,0 +1,96 @@
+task_id: web-base-audit-01
+domain: web_tester
+entity_key: example.invalid
+language: cs
+urls_file: tasks/web_1/urls.txt
+coordinator:
+  mode: fixed
+queue:
+  parallelism: 2
+  paused: false
+  reserve_verify_cpu: false
+  roles:
+    overovatel: 2
+    tester_webu: 1
+  resources:
+    browser: 1
+    verify_cpu: 1
+    llm: 1
+checks:
+  a1_url_snapshot:
+    catalog:
+      block_id: A1
+      scenario_ids: [WEB-MAP-00, SEO-TECH-01]
+      coverage: partial
+      scope: "Inventura a změny rozsahu, pravidla procházení."
+    enabled: true
+    required: true
+    depends_on: []
+    check_llms_txt: true
+  a2_https_security:
+    catalog:
+      block_id: A2
+      scenario_ids: [WEB-HTTP-01]
+      coverage: partial
+      scope: "HTTPS, smíšený obsah a pasivní signály."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    sample_templates: ["/", "/produkt", "/kategorie", "/kontakt"]
+  a3_gdpr_cookies:
+    catalog:
+      block_id: A3
+      scenario_ids: [WEB-CONSENT-01]
+      coverage: partial
+      scope: "Chování volby souhlasu v testovaných relacích."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    locales_override: []
+  b1_seo_meta:
+    catalog:
+      block_id: B1
+      scenario_ids: [SEO-TECH-01, SEO-TECH-04]
+      coverage: partial
+      scope: "Indexovatelnost, metadata a jazykové vazby."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    title_min: 15
+    title_max: 65
+    description_min: 50
+    description_max: 160
+  b2_headings_alt_match:
+    catalog:
+      block_id: B2
+      scenario_ids: [UX-A11Y-05, SEO-TECH-04]
+      coverage: partial
+      scope: "Nadpisy, alternativy a tematická shoda titulků."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    layer2_llm:
+      enabled: false
+      only_when_anomaly: true
+      model: qwen3.5:4b
+  b3_json_ld:
+    catalog:
+      block_id: B3
+      scenario_ids: [SEO-TECH-02]
+      coverage: partial
+      scope: "Syntaktická a strukturální část kontroly dat."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+  b4_ai_citability:
+    catalog:
+      block_id: B4
+      scenario_ids: [SEO-CONTENT-02]
+      coverage: partial
+      scope: "Extrahovatelnost obsahu a diagnostické metriky."
+    enabled: true
+    required: false
+    depends_on: [a1_url_snapshot]
+    min_words_fail: 20
+    thin_content_words_warn: 80
+    unstructured_block_words_warn: 400
