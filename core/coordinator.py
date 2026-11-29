@@ -12,8 +12,6 @@ from .envelopes import ResultEnvelope, VERDICTS
 from .storage import DualSqliteStorage, StorageConfig, uuid7
 
 SCHEMA = """
-PRAGMA journal_mode=WAL;
-PRAGMA foreign_keys=ON;
 
 CREATE TABLE IF NOT EXISTS config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -159,7 +157,13 @@ class Coordinator:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, isolation_level=None, timeout=5)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        try:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self._initialize_schema()
+        except BaseException:
+            self.db.close()
+            raise
         self.storage_config = storage_config or StorageConfig(
             hot_db=path,
             archive_db=archive_path,
@@ -173,6 +177,47 @@ class Coordinator:
             self.db, archive_path=effective_archive,
             archive_enabled=self.storage_config.archive_enabled,
         )
+
+    def _initialize_schema(self) -> None:
+        with self._transaction():
+            job_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(job)")}
+            legacy = bool(job_columns) and "domain" not in job_columns
+            if legacy:
+                self.db.execute("DROP VIEW IF EXISTS v_evidence_overview")
+                self.db.execute("DROP INDEX IF EXISTS active_task_role")
+                if "deadline" in job_columns and "lease_until" not in job_columns:
+                    self.db.execute("ALTER TABLE job RENAME COLUMN deadline TO lease_until")
+                if "same_attempt" not in job_columns:
+                    self.db.execute(
+                        "ALTER TABLE job ADD COLUMN same_attempt INTEGER NOT NULL DEFAULT 0 "
+                        "CHECK (same_attempt IN (0,1))"
+                    )
+                self.db.execute("ALTER TABLE job ADD COLUMN domain TEXT NOT NULL DEFAULT 'general'")
+                self.db.execute("ALTER TABLE job ADD COLUMN entity_key TEXT")
+                self.db.execute("ALTER TABLE job ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
+                self.db.execute("ALTER TABLE job ADD COLUMN updated_at REAL NOT NULL DEFAULT 0")
+                self.db.execute("ALTER TABLE evidence ADD COLUMN domain TEXT NOT NULL DEFAULT 'general'")
+                self.db.execute("ALTER TABLE evidence ADD COLUMN entity_key TEXT")
+                self.db.execute("ALTER TABLE evidence ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
+                self.db.execute("ALTER TABLE history RENAME TO history_v22")
+
+            # executescript would commit the migration before running this schema.
+            statement = ""
+            for line in SCHEMA.splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    self.db.execute(statement)
+                    statement = ""
+
+            if legacy:
+                self.db.execute(
+                    """INSERT INTO history(id, job_id, attempt, event, at, details)
+                       SELECT printf('legacy-%020d', seq), job_id, attempt, event, at, details
+                       FROM history_v22"""
+                )
+                self.db.execute("DROP TABLE history_v22")
+                if self.db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise sqlite3.IntegrityError("Legacy queue contains invalid foreign keys")
 
     def close(self) -> None:
         self.db.close()
