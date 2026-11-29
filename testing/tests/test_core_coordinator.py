@@ -9,11 +9,13 @@ from core.envelopes import Evidence, ResultEnvelope
 
 def enqueue(coordinator, identity, task="task", role="analyst", *, depends_on=(),
             phase="specialist", resource="cpu", max_attempts=1, parent_id=None,
-            children_closed=True):
+            children_closed=True, priority=50, ready_at=0, entity_key=None,
+            domain="general"):
     coordinator.enqueue(
         id=identity, task=task, role=role, resource=resource, phase=phase,
         payload={}, depends_on=depends_on, max_attempts=max_attempts,
         parent_id=parent_id, children_closed=children_closed,
+        priority=priority, ready_at=ready_at, entity_key=entity_key, domain=domain,
     )
 
 
@@ -38,6 +40,36 @@ class CoordinatorTests(TestCase):
             second = queue.claim("worker-2")
             self.assertEqual((first["id"], second["id"]), ("first", "other-task"))
             self.assertEqual(queue.get_job("same-role")["state"], "pending")
+
+    def test_claim_orders_priority_then_scheduled_time_then_creation(self):
+        with Coordinator() as queue:
+            now = time.time()
+            enqueue(queue, "old-created", task="a", ready_at=now - 10)
+            enqueue(queue, "early-scheduled", task="b", ready_at=now - 20)
+            enqueue(queue, "same-schedule-later", task="c", ready_at=now - 20)
+            enqueue(queue, "urgent", task="d", priority=10)
+            enqueue(queue, "future", task="e", priority=1, ready_at=now + 3600)
+            for expected in ("urgent", "early-scheduled", "same-schedule-later", "old-created"):
+                job = queue.claim("worker")
+                self.assertEqual(job["id"], expected)
+                self.assertTrue(queue.finish(expected, job["token"], {}, verdict="SPLNĚNO"))
+            self.assertIsNone(queue.claim("worker"))
+
+    def test_shared_entity_is_locked_between_connections_and_domains(self):
+        with TemporaryDirectory() as directory:
+            path = str(Path(directory) / "hot.db")
+            with Coordinator(path) as first_queue, Coordinator(path) as second_queue:
+                first_queue.configure(3, roles={"analyst": 3}, resources={"cpu": 3})
+                enqueue(first_queue, "first", task="a", entity_key="shared", domain="web")
+                enqueue(first_queue, "waiting", task="b", entity_key="shared", domain="mail")
+                enqueue(first_queue, "independent", task="c", entity_key="other", domain="mail")
+                first = first_queue.claim("worker-1")
+                self.assertEqual(first["id"], "first")
+                independent = second_queue.claim("worker-2")
+                self.assertEqual(independent["id"], "independent")
+                self.assertIsNone(second_queue.claim("worker-3"))
+                self.assertTrue(first_queue.finish("first", first["token"], {}, verdict="SPLNĚNO"))
+                self.assertEqual(second_queue.claim("worker-3")["id"], "waiting")
 
     def test_recover_requires_stopped_worker_and_rejects_stale_token(self):
         with Coordinator() as queue:
