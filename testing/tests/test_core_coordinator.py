@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import time
 from unittest import TestCase
 
@@ -70,6 +72,25 @@ class CoordinatorTests(TestCase):
                 self.assertIsNone(second_queue.claim("worker-3"))
                 self.assertTrue(first_queue.finish("first", first["token"], {}, verdict="SPLNĚNO"))
                 self.assertEqual(second_queue.claim("worker-3")["id"], "waiting")
+
+    def test_simultaneous_claims_cannot_both_take_one_entity(self):
+        with TemporaryDirectory() as directory:
+            path = str(Path(directory) / "hot.db")
+            with Coordinator(path) as queue:
+                queue.configure(2)
+                enqueue(queue, "first", task="one", entity_key="shared")
+                enqueue(queue, "second", task="two", entity_key="shared")
+                start = Barrier(2)
+
+                def claim(worker):
+                    with Coordinator(path) as connection:
+                        start.wait(timeout=5)
+                        return connection.claim(worker)
+
+                with ThreadPoolExecutor(max_workers=2) as workers:
+                    results = list(workers.map(claim, ("worker-1", "worker-2")))
+                self.assertEqual([job["id"] for job in results if job is not None], ["first"])
+                self.assertEqual(queue.get_job("second")["state"], "pending")
 
     def test_recover_requires_stopped_worker_and_rejects_stale_token(self):
         with Coordinator() as queue:
@@ -166,6 +187,34 @@ class CoordinatorTests(TestCase):
             self.assertEqual(queue.get_job("verify")["phase"], "verify_content")
             content = queue.claim("content")
             self.assertEqual((content["resource"], content["attempt"]), ("llm", 1))
+
+    def test_ready_content_verdict_finishes_the_same_attempt_with_evidence(self):
+        with Coordinator() as queue:
+            enqueue(queue, "step")
+            specialist = queue.claim("specialist")
+            result = ResultEnvelope(
+                task_id="task", step_id="step", attempt=1, kind="files", status="ok",
+                result={}, evidence=[Evidence("step#0", "calc", "e1", None, "count=1", 1)],
+            )
+            self.assertTrue(queue.submit_specialist_result("step", specialist["token"], result))
+            cpu = queue.claim("cpu")
+            self.assertTrue(queue.advance_after_verify_cpu("step", cpu["token"], "ready", {"ok": True}))
+            content = queue.claim("content")
+            self.assertEqual((content["phase"], content["attempt"]), ("verify_content", 1))
+            self.assertFalse(queue.finish_verification("step", cpu["token"], {}, "SPLNĚNO"))
+            self.assertTrue(queue.finish_verification("step", content["token"], {"ok": True}, "SPLNĚNO"))
+            self.assertEqual((queue.get_job("step")["state"], queue.evidence("task")[0]["evidence_id"]),
+                             ("done", "e1"))
+
+    def test_cpu_failure_does_not_schedule_content(self):
+        with Coordinator() as queue:
+            enqueue(queue, "failed-cpu", role="overovatel", phase="verify_cpu", resource="verify_cpu")
+            cpu = queue.claim("cpu")
+            self.assertTrue(queue.advance_after_verify_cpu(
+                "failed-cpu", cpu["token"], "skipped_due_to_failure", {"ok": False},
+            ))
+            self.assertIsNone(queue.claim("content"))
+            self.assertEqual(queue.get_job("failed-cpu")["verdict"], "NESPLNĚNO")
 
     def test_not_needed_cpu_phase_does_not_assume_success(self):
         with Coordinator() as queue:

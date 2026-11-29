@@ -214,7 +214,9 @@ Z kořene projektu spusť `python testing/start_sandbox.py --check`. Na Linuxu p
 ## Spouštění společného koordinátora nad místní SQLite frontou
 
 Pro jednu databázi používej jeden spouštěcí příkaz a stejný důvěryhodný
-synchronní obslužný modul. Funkce obsluhy přijímá `(coordinator, job)` a
+synchronní obslužný modul bezpečný pro souběžné volání ve vláknech.
+Počet současných úloh řídí nastavená kapacita fronty a jednotlivých rolí.
+Funkce obsluhy přijímá `(coordinator, job)` a
 dokončuje pokus pomocí tokenu z úlohy přes běžné API koordinátora. Obsluha
 nesmí odpojovat práci, která by pokračovala po ukončení procesu.
 
@@ -247,3 +249,8 @@ U vlastních ukončených pokusů s propadlým lease je výchozí postup blokova
 opakování. Přepínač `--retry-safe` je určen pro ověřenou idempotentní
 obsluhu. Při opakování obdrží nový pokus a token. Pro vnější operaci s
 nejasným výsledkem nejprve dolož skutečný stav nebo prokazatelnou idempotenci.
+
+Před povýšením zastav procesy staré verze a pořiď konzistentní zálohu SQLite.
+Při prvním otevření se schéma aktualizuje a důkazy se ukládají pro každý
+pokus zvlášť. Při návratu ke starší verzi použij zálohu pořízenou před
+aktualizací. Přesun do archivu nech při nasazení vypnutý.

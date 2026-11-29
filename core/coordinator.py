@@ -9,7 +9,7 @@ from typing import Any, Iterable
 from uuid import uuid4
 
 from .envelopes import ResultEnvelope, VERDICTS
-from .storage import DualSqliteStorage, StorageConfig, uuid7
+from .storage import DualSqliteStorage, StorageConfig, apply_schema, upgrade_evidence_key, uuid7
 
 SCHEMA = """
 
@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS evidence (
     excerpt TEXT,
     sha256 TEXT,
     created_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (task_id, ref)
+    PRIMARY KEY (task_id, step_id, attempt, ref)
 );
 
 CREATE VIEW IF NOT EXISTS v_evidence_overview AS
@@ -201,13 +201,8 @@ class Coordinator:
                 self.db.execute("ALTER TABLE evidence ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
                 self.db.execute("ALTER TABLE history RENAME TO history_v22")
 
-            # executescript would commit the migration before running this schema.
-            statement = ""
-            for line in SCHEMA.splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    self.db.execute(statement)
-                    statement = ""
+            with upgrade_evidence_key(self.db):
+                apply_schema(self.db, SCHEMA)
 
             if legacy:
                 self.db.execute(
@@ -595,9 +590,8 @@ class Coordinator:
                 """INSERT INTO evidence(task_id,ref,domain,entity_key,step_id,attempt,
                                         evidence_id,type,uri,excerpt,sha256,created_at)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(task_id,ref) DO UPDATE SET
+                   ON CONFLICT(task_id,step_id,attempt,ref) DO UPDATE SET
                        domain=excluded.domain,entity_key=excluded.entity_key,
-                       step_id=excluded.step_id,attempt=excluded.attempt,
                        evidence_id=excluded.evidence_id,type=excluded.type,uri=excluded.uri,
                        excerpt=excluded.excerpt,sha256=excluded.sha256""",
                 (
@@ -904,7 +898,7 @@ class Coordinator:
         return [
             dict(row)
             for row in self.db.execute(
-                "SELECT * FROM v_evidence_overview WHERE task_id=? ORDER BY step_id,ref",
+                "SELECT * FROM v_evidence_overview WHERE task_id=? ORDER BY step_id,attempt,ref",
                 (task_id,),
             )
         ]
