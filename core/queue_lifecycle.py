@@ -1,0 +1,174 @@
+"""Single-process lifecycle for a local, SQLite-backed coordinator."""
+
+import argparse
+from contextlib import contextmanager
+from hashlib import sha256
+import importlib
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from threading import Event, Thread
+import time
+from uuid import uuid4
+
+from .coordinator import Coordinator
+
+
+LEASE_SECONDS = 300
+WORKER_MARKER = re.compile(r"queue-lifecycle:v1:(unsafe|[0-9a-f]{64}):[0-9a-f]{32}")
+LOG = logging.getLogger(__name__)
+
+
+@contextmanager
+def coordinator_lock(database: Path):
+    """Wait for the OS to release the lock, including after process termination."""
+    lock_path = database.with_name(database.name + ".coordinator.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock:
+        if os.name == "nt":
+            import errno
+            import msvcrt
+
+            if lock.tell() == 0:
+                lock.write(b"\0")
+                lock.flush()
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    time.sleep(0.1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _load_handler(spec: str):
+    module, separator, name = spec.partition(":")
+    if not separator or not module or not name:
+        raise ValueError("handler must be module:function")
+    handler = getattr(importlib.import_module(module), name)
+    if not callable(handler):
+        raise ValueError("handler must be callable")
+    return handler
+
+
+def _recover_managed_jobs(queue: Coordinator, retry_key: str) -> None:
+    expired = queue.db.execute(
+        """SELECT id,token,worker FROM job WHERE state='running' AND lease_until<=?""",
+        (time.time(),),
+    ).fetchall()
+    for row in expired:
+        previous = WORKER_MARKER.fullmatch(row["worker"] or "")
+        if previous:
+            # A managed synchronous handler cannot outlive the coordinator lock.
+            queue.recover(
+                row["id"], row["token"], stopped=True,
+                safe_to_retry=retry_key != "unsafe" and previous[1] == retry_key,
+            )
+
+
+@contextmanager
+def _keep_lease(database: Path, job: dict):
+    stopped = Event()
+
+    def renew() -> None:
+        try:
+            with Coordinator(str(database)) as connection:
+                while not stopped.wait(LEASE_SECONDS / 3):
+                    if not connection.renew(job["id"], job["token"], LEASE_SECONDS):
+                        return
+        except Exception:
+            LOG.exception("Could not renew lease for %s", job["id"])
+
+    heartbeat = Thread(target=renew, name="queue-lease", daemon=True)
+    heartbeat.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        heartbeat.join()
+
+
+def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int:
+    database = database.resolve()
+    retry_key = sha256(handler_spec.encode("utf-8")).hexdigest() if retry_safe else "unsafe"
+    worker = f"queue-lifecycle:v1:{retry_key}:{uuid4().hex}"
+    with coordinator_lock(database), Coordinator(str(database)) as queue:
+        handler = _load_handler(handler_spec)
+        _recover_managed_jobs(queue, retry_key)
+        while (job := queue.claim(worker, LEASE_SECONDS)) is not None:
+            with _keep_lease(database, job):
+                handler(queue, job)
+            stored = queue.get_job(job["id"])
+            if stored and stored["state"] == "running" and stored["token"] == job["token"]:
+                # Let the lease expire instead of guessing whether an action took effect.
+                raise RuntimeError(f"Handler did not settle job {job['id']}")
+    return 0
+
+
+def wake(database: Path, handler_spec: str, *, retry_safe: bool = False) -> None:
+    command = [
+        sys.executable, "-m", "core.queue_lifecycle", "--database", str(database.resolve()),
+        "--handler", handler_spec,
+    ]
+    if retry_safe:
+        command.append("--retry-safe")
+    command.append("drain")
+    if os.name == "nt":
+        options = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        options = {"start_new_session": True}
+    log_path = database.resolve().with_name(database.name + ".coordinator.log")
+    with log_path.open("ab") as log:
+        subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **options
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument("--handler", required=True, help="Trusted synchronous module:function")
+    parser.add_argument("--retry-safe", action="store_true", help="Handler is certified idempotent")
+    actions = parser.add_subparsers(dest="command", required=True)
+    actions.add_parser("drain", help="Process ready work and recover expired managed jobs")
+    enqueue = actions.add_parser("enqueue", help="Commit a job, then start a detached coordinator")
+    enqueue.add_argument("job", help="JSON object of Coordinator.enqueue arguments")
+    args = parser.parse_args(argv)
+    if args.command == "drain":
+        return drain(args.database, args.handler, retry_safe=args.retry_safe)
+
+    job = json.loads(args.job)
+    if not isinstance(job, dict):
+        parser.error("job must be a JSON object")
+    with Coordinator(str(args.database.resolve())) as queue:
+        identity = queue.enqueue(**job)
+    print(identity, flush=True)
+    try:
+        wake(args.database, args.handler, retry_safe=args.retry_safe)
+    except OSError as exc:
+        print(f"Job {identity} was committed; starting coordinator failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

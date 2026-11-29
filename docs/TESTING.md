@@ -210,3 +210,40 @@ Z kořene projektu spusť `python testing/start_sandbox.py --check`. Na Linuxu p
 - **Linux a WSL2:** spouštěč vyžaduje `bwrap` v PATH. Nainstaluj balíček `bubblewrap` ze své distribuce, například `sudo apt install bubblewrap` na Debianu či Ubuntu. Při chybě user namespaces zkontroluj podporovaný profil AppArmor pro svou distribuci. [Oficiální dokumentace Linux sandboxu](https://learn.chatgpt.com/docs/sandboxing#prerequisites)
 
 Úspěšný start potvrzuje schopnost spustit příkaz v sandboxu. Přejímka projektu navíc ověří efektivní práva, vypnutou síť podle požadavků projektu, odmítnutí zápisu a čtení PDF přímo v relaci určeného specialisty. Síťová pravidla sandboxu pro příkazy sama neurčují, kam Codex předává obsah modelu nebo jaká práva má samostatný MCP proces. Pro nástroje a data použij [vzor projektové specifikace](../templates/project-spec.md).
+
+## Spouštění společného koordinátora nad místní SQLite frontou
+
+Pro jednu databázi používej jeden spouštěcí příkaz a stejný důvěryhodný
+synchronní obslužný modul. Funkce obsluhy přijímá `(coordinator, job)` a
+dokončuje pokus pomocí tokenu z úlohy přes běžné API koordinátora. Obsluha
+nesmí odpojovat práci, která by pokračovala po ukončení procesu.
+
+Příklad pro implementaci s vlastním modulem `project_worker`:
+
+```text
+python -m core.queue_lifecycle --database data/hot.db --handler project_worker:handle enqueue "{...}"
+python -m core.queue_lifecycle --database data/hot.db --handler project_worker:handle drain
+```
+
+Vstup `enqueue` přijímá objekt s argumenty `Coordinator.enqueue`. Nejprve
+uloží úlohu a potom spustí koordinátor na pozadí. Pokud start selže, vypíše
+ID už uložené úlohy. Neposílej tutéž úlohu znovu. Spusť příkaz `drain`.
+Záznamy procesu jsou vedle databáze v souboru `hot.db.coordinator.log`.
+
+Soubor `hot.db.coordinator.lock` uchovává zámek OS po dobu běhu. Neodstraňuj
+ho za běhu. Další požadavek na probuzení počká na uvolnění zámku a znovu
+projde frontu. Tím zpracuje i úlohu zapsanou během ukončování předchozí
+instance. Databáze i zámek patří na lokální disk jednoho hostitele.
+
+Na Windows nastav v Plánovači úloh periodické spouštění příkazu `drain`.
+Použij absolutní cestu k Pythonu a databázi, pracovní adresář
+implementace a pravidlo nespouštět další plánovanou instanci,
+pokud předchozí ještě běží. Tento periodický běh pokrývá budoucí termíny,
+opětovné pokusy a záznamy vložené přímo do databáze. Interval plánovače
+určuje nejzazší zpoždění pravidelné kontroly.
+
+Po restartu koordinátor odmítne převzít úlohy pracovníků s neznámým stavem.
+U vlastních ukončených pokusů s propadlým lease je výchozí postup blokovat
+opakování. Přepínač `--retry-safe` je určen pro ověřenou idempotentní
+obsluhu. Při opakování obdrží nový pokus a token. Pro vnější operaci s
+nejasným výsledkem nejprve dolož skutečný stav nebo prokazatelnou idempotenci.
