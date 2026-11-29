@@ -1,6 +1,7 @@
 """Central time-ordered storage abstraction and serverless Dual-SQLite engine (Hot + Archive)."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import os
@@ -38,12 +39,16 @@ class StorageConfig:
     batch_size: int = 500
     emergency_hot_rows: int = 20000
     schedule: ArchiveSchedule = field(default_factory=ArchiveSchedule)
+    archive_enabled: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "StorageConfig":
         if not data:
             return cls()
         sched_raw = data.get("schedule") or {}
+        archive_enabled = data.get("archive_enabled", False)
+        if type(archive_enabled) is not bool:
+            raise ValueError("archive_enabled must be a boolean")
         schedule = ArchiveSchedule(
             enabled=bool(sched_raw.get("enabled", True)),
             weekday=str(sched_raw.get("weekday", "saturday")).lower(),
@@ -57,6 +62,7 @@ class StorageConfig:
             batch_size=int(data.get("batch_size", 500)),
             emergency_hot_rows=int(data.get("emergency_hot_rows", 20000)),
             schedule=schedule,
+            archive_enabled=archive_enabled,
         )
 
 
@@ -151,17 +157,23 @@ CREATE INDEX IF NOT EXISTS idx_arch_evidence_entity ON evidence(entity_key, crea
 class DualSqliteStorage:
     """Manages fast operational hot.db + long-term archive.db via ATTACH DATABASE."""
 
-    def __init__(self, hot_db: sqlite3.Connection, archive_path: str | Path | None = None) -> None:
+    def __init__(
+        self, hot_db: sqlite3.Connection, archive_path: str | Path | None = None,
+        *, archive_enabled: bool = False,
+    ) -> None:
         self.hot = hot_db
+        self.archive_enabled = archive_enabled is True
         self.archive_path = str(archive_path) if archive_path else None
         if self.archive_path and self.archive_path != ":memory:":
             Path(self.archive_path).parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(self.archive_path) as arch_conn:
+            with closing(sqlite3.connect(self.archive_path)) as arch_conn:
                 arch_conn.executescript(ARCHIVE_SCHEMA)
 
     def should_run_scheduled_archive(
         self, config: StorageConfig, now_utc: datetime | None = None
     ) -> bool:
+        if not self.archive_enabled or not config.archive_enabled:
+            return False
         now = now_utc or datetime.now(timezone.utc)
         hot_count = self.hot.execute("SELECT COUNT(*) FROM job").fetchone()[0]
         if hot_count >= config.emergency_hot_rows:
@@ -183,7 +195,7 @@ class DualSqliteStorage:
         now_ts: float | None = None,
     ) -> dict[str, int]:
         """Atomically move terminal jobs older than retention_days from hot.db to archive.db."""
-        if not self.archive_path or self.archive_path == ":memory:":
+        if not self.archive_enabled or not self.archive_path or self.archive_path == ":memory:":
             return {"jobs_moved": 0, "history_moved": 0, "evidence_moved": 0}
         if retention_days < 0 or batch_size < 1:
             raise ValueError("retention_days must be >= 0 and batch_size >= 1")

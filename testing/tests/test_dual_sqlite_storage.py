@@ -45,6 +45,7 @@ class DualSqliteStorageTests(TestCase):
     def test_scheduled_archive_window_and_emergency_threshold(self):
         cfg = StorageConfig.from_dict(
             {
+                "archive_enabled": True,
                 "retention_days": 7,
                 "batch_size": 2,
                 "emergency_hot_rows": 5,
@@ -59,7 +60,7 @@ class DualSqliteStorageTests(TestCase):
         with TemporaryDirectory() as tmp:
             hot = Path(tmp) / "hot.db"
             arch = Path(tmp) / "archive.db"
-            queue = Coordinator(str(hot), archive_path=str(arch))
+            queue = Coordinator(str(hot), archive_path=str(arch), storage_config=cfg)
             try:
                 wed = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
                 self.assertFalse(queue.storage.should_run_scheduled_archive(cfg, wed))
@@ -68,11 +69,33 @@ class DualSqliteStorageTests(TestCase):
             finally:
                 _close_queue(queue)
 
+    def test_archive_is_disabled_by_default_even_at_emergency_threshold(self):
+        with TemporaryDirectory() as tmp:
+            cfg = StorageConfig(emergency_hot_rows=1)
+            self.assertFalse(StorageConfig.from_dict({"schedule": {"enabled": True}}).archive_enabled)
+            with self.assertRaises(ValueError):
+                StorageConfig.from_dict({"archive_enabled": "false"})
+            with Coordinator(
+                str(Path(tmp) / "hot.db"),
+                archive_path=str(Path(tmp) / "archive.db"),
+                storage_config=cfg,
+            ) as queue:
+                job = queue.enqueue(task="old", role="analyst", resource="cpu",
+                                    phase="specialist", payload={})
+                claimed = queue.claim("worker")
+                self.assertTrue(queue.finish(job, claimed["token"], {}, verdict="SPLNĚNO"))
+                future = time.time() + 30 * 86400
+                saturday = datetime(2026, 11, 28, 2, 15, tzinfo=timezone.utc)
+                self.assertFalse(queue.storage.should_run_scheduled_archive(cfg, saturday))
+                self.assertEqual(queue.archive_expired(now_ts=future)["jobs_moved"], 0)
+                self.assertEqual(queue.get_job(job)["state"], "done")
+
     def test_transactional_archive_move_and_unified_union_history(self):
         with TemporaryDirectory() as tmp:
             hot = Path(tmp) / "hot.db"
             arch = Path(tmp) / "archive.db"
-            queue = Coordinator(str(hot), archive_path=str(arch))
+            cfg = StorageConfig(archive_enabled=True)
+            queue = Coordinator(str(hot), archive_path=str(arch), storage_config=cfg)
             try:
                 old_id = uuid7()
                 new_id = uuid7()

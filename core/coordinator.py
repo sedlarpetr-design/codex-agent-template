@@ -169,7 +169,10 @@ class Coordinator:
         )
         if path == ":memory:" and archive_path is None:
             effective_archive = None
-        self.storage = DualSqliteStorage(self.db, archive_path=effective_archive)
+        self.storage = DualSqliteStorage(
+            self.db, archive_path=effective_archive,
+            archive_enabled=self.storage_config.archive_enabled,
+        )
 
     def close(self) -> None:
         self.db.close()
@@ -450,6 +453,7 @@ class Coordinator:
             roles = Counter(row["role"] for row in active)
             used = Counter(row["resource"] for row in active)
             owners = {(row["domain"], row["task"], row["role"]) for row in active}
+            active_entities = {row["entity_key"] for row in active if row["entity_key"] is not None}
             now = time.time()
             candidates = self.db.execute(
                 """SELECT j.* FROM job j
@@ -461,7 +465,9 @@ class Coordinator:
                          WHERE d.job_id=j.id
                            AND (p.state NOT IN ('done','blocked')
                                 OR (d.needs_pass=1 AND p.verdict IS NOT 'SPLNĚNO')))
-                   ORDER BY j.priority, j.created_at, j.rowid""",
+                   ORDER BY j.priority,
+                            CASE WHEN j.ready_at = 0 THEN j.created_at ELSE j.ready_at END,
+                            j.created_at, j.rowid""",
                 (now,),
             ).fetchall()
             for row in candidates:
@@ -470,7 +476,7 @@ class Coordinator:
                     continue
                 if role_set is not None and role not in role_set:
                     continue
-                if (domain, row["task"], role) in owners:
+                if (domain, row["task"], role) in owners or row["entity_key"] in active_entities:
                     continue
                 if roles[role] >= cfg.get("roles", {}).get(role, float("inf")):
                     continue
