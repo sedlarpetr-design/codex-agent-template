@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.0
+
+- Rozšířen katalog webových scénářů na 24 položek a doplněno devět kontrol
+  a scénář MAP-01 pro zjišťování struktury webu.
+- Přidán vzorový spouštěč agenta, kontrakt pluginů a vzory uchování stavu
+  webového auditu.
+- Přidány volitelné jednosměrné notifikace výsledku a načítání místního
+  souboru `.env` ve vzorovém spouštěči.
+
 ## 2.0.0 (2026-11-25)
 
 - Oddělené platformově nezávislé jádro od runtime adaptérů; společné kontrakty,
