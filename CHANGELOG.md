@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.0 (2026-11-30)
+
+- Přidáno společné mapování webu a sběr HTTP, HTML, DOM, snímků a souborů
+  se sdílenými snapshoty a kontrolou rozsahu.
+- Doplněna základní i rozšířená diagnostika v 15 blocích A1–E3.
+- Přidán registr 16 scénářů, společné záznamy interakcí a vyhodnocení
+  jednotlivých kritérií z doložených artefaktů.
+- Přidány volitelné závislosti web-audit a návod v docs/WEB_AUDIT.md.
+  Projekt dodává konkrétní profil, pozorování interakcí a živou přejímku.
+
 ## 2.3.0
 
 - Společný SQLite koordinátor vybírá připravené úlohy podle priority,
