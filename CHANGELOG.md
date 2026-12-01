@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.0 (2026-12-01)
+
+- Use the existing project LLM routing for evidence-backed content verification.
+- Add catalogue translation comparison and all-direction language switching over a pinned site map.
+- Support map-wide measurement of heading hierarchy and other content fields with per-URL evidence.
+
 ## 2.5.0 (2026-12-01)
 
 - Unified catalogue with explicit scenario selection and results keyed by catalogue ID.

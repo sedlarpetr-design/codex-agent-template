@@ -61,7 +61,7 @@ def evaluate(scenario_id, definition, applicable, observations, *, reviewed=None
     verdicts = {row["verdict"] for row in results}
     verdict = next(value for value in ("NESPLNĚNO", "NEOVĚŘENO", "SPLNĚNO") if value in verdicts)
     return {"scenario_id": scenario_id, "criteria": results, "verdict": verdict,
-            "content_review": review if verdict == "NEOVĚŘENO" else []}
+            "content_review": review}
 
 
 def outcome(ok):

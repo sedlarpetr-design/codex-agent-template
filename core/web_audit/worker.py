@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from .capture import put_blob
+from .content_review import review_locally
 from .journeys import criterion_journey, cross_browser_journey, keyboard_journey, language_switch, isolated_form_submission, secure_navigation
 from .transport import browser_collect, http_collect
 from .workflow import handle_job
@@ -46,7 +47,16 @@ def handle(queue, job):
             "secure_navigation": secure_navigation,
             "cross_browser_journey": cross_browser_journey,
         }.get(descriptor.get("action"))
-        if collector is None or manifest is None:
+        if manifest is None:
+            return {}
+        if descriptor.get("action") == "mapped_language_switch":
+            from .language_switches import verify_mapped_switches
+
+            scope = manifest["scope"]
+            if any(descriptor[key] != scope[key] for key in ("environment", "run_id")):
+                return {}
+            return verify_mapped_switches(descriptor, manifest, root)
+        if collector is None:
             return {}
         scope = manifest["scope"]
         if any(descriptor[key] != scope[key] for key in ("environment", "run_id")):
@@ -56,7 +66,12 @@ def handle(queue, job):
             return {}
         return collector(descriptor, scope, root)
 
-    return handle_job(queue, job, artifact_root=root, collect=collect, interact=interact)
+    route = json.loads(job["payload"]).get("content_route") or {}
+    review = None
+    if route.get("provider") == "local":
+        def review(requests):
+            return review_locally(requests, route)
+    return handle_job(queue, job, artifact_root=root, collect=collect, interact=interact, review=review)
 
 
 def collect_consent(descriptor, scope, root):
