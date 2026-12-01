@@ -2,73 +2,221 @@ schema_version: 1
 queue: shared
 scenarios:
   WEB-NAV-01:
+    title: "Hlavní navigace a důležité odkazy"
     source: interaction
     criteria: {C1: destination_reached_by_navigation, C2: correct_destination}
   WEB-UX-03:
+    title: "Návrat, obnovení a přímé otevření detailu"
     source: interaction
     criteria: {C1: isolated_direct_url, C2: history_and_reload}
   WEB-UX-02:
+    title: "Pomalá síť a dočasná nedostupnost"
     source: interaction
     criteria: {C1: delay_and_failure_state, C2: recovery}
   UX-WIKI-09:
+    title: "Klávesnicový průchod"
     source: interaction
     content_review: [C2]
     criteria: {C1: keyboard_destination, C2: visible_focus, C3: keyboard_exit}
   UX-WIKI-01:
+    title: "Hledání a filtry"
     source: interaction
     variants: [basic, mapped, typo_recovery]
     map_when: [mapped]
     criteria: {C1: expected_results, C2: correct_detail, C3: filters_retained, C4: typo_response}
     conditional: {C3: profile_requires_filter_retention, C4: typo_recovery}
   WEB-ASSET-01:
+    title: "Dostupnost důležitých souborů"
     source: capture
     capture: [http, file]
     criteria: {C1: correct_readable_file, C2: revision_and_language}
     conditional: {C2: profile_requires_revision_or_language}
   SEO-TECH-03:
+    title: "Obsah a odkazy po vykreslení"
     source: capture
     capture: [html, rendered_dom]
     variants: [sample, mapped]
     map_when: [mapped]
     criteria: {C1: rendered_main_content, C2: expected_href}
   SEO-MIG-01:
+    title: "Přesměrování při změně struktury"
     source: capture
     capture: [http, html]
     criteria: {C1: migration_target, C2: redirect_chain, C3: current_links_and_sitemap}
   SEO-CONTENT-01:
+    title: "Obsah cílové stránky pro důležitý dotaz"
     source: capture
     capture: [html]
     content_review: [C1, C2]
     criteria: {C1: intent_alignment, C2: required_information}
   WEB-PERF-01:
+    title: "Výkon klíčových stránek"
     source: measurement
     variants: [baseline, regression, budget]
     criteria: {C1: measurement_provenance, C2: performance_budget}
     conditional: {C2: profile_requires_comparison}
   UX-A11Y-03:
+    title: "Přístupné dynamické stavové hlášky"
     source: interaction
     criteria: {C1: correct_status_message, C2: programmatic_availability}
   UX-A11Y-04:
+    title: "Kontrast textu a ovládacích prvků"
     source: rendering
     capture: [rendered_dom, screenshot]
     criteria: {C1: measured_contrast}
   UX-LANG-01:
+    title: "Přepnutí jazyka na detailu"
     source: interaction
     variants: [basic, mapped]
     map_when: [mapped]
     criteria: {C1: switch_direction, C2: equivalent_target, C3: explained_fallback}
     conditional: {C3: approved_fallback}
   WEB-FORM-01:
+    title: "Dosažení kontaktního formuláře"
     source: interaction
     variants: [basic, multilingual_mobile, validation]
     criteria: {C1: form_target, C2: form_language_and_market, C3: authorized_validation}
     conditional: {C2: multilingual_mobile, C3: authorized_validation}
   WEB-FORM-03:
+    title: "Potvrzení bezpečného testovacího odeslání"
     source: interaction
     requires: [authorized_test_form, isolated_recipient, correlation_id]
     criteria: {C1: submission_confirmation, C2: exactly_one_receipt}
   UX-WIKI-02:
+    title: "Produkt a varianty"
     source: interaction
     variants: [basic, sold_out_recovery]
     criteria: {C1: variant_identity, C2: expected_price_and_availability, C3: purchase_control, C4: suitable_replacement}
     conditional: {C4: sold_out_recovery}
+  WEB-MAP-00:
+    title: "Vytvoření a ověření mapy webu"
+    kind: support
+  WEB-CAPTURE-00:
+    title: "Společný sběr webových podkladů"
+    kind: support
+  UX-WIKI-03:
+    title: "Košík"
+    kind: reference
+  UX-WIKI-04:
+    title: "Doprava a osobní odběr"
+    kind: reference
+  UX-WIKI-05:
+    title: "Checkout bez objednání"
+    kind: reference
+  UX-WIKI-06:
+    title: "Mobilní průchod"
+    source: project_evidence
+    criteria: {"C1": "Je doložen průchod přes mobilní navigaci.", "C2": "Dosažený cíl odpovídá službě nebo variantě a ceně.", "C3": "Povinné ovládací prvky jsou čitelné a dostupné v daném zobrazení. Ulož snímky navigace, detailu, cíle a případných překryvů. Emulaci zaznamenej v reportu."}
+  UX-WIKI-07:
+    title: "Vrácení zboží"
+    kind: reference
+  UX-LANG-02:
+    title: "Shoda nabídky a podmínek"
+    kind: reference
+  UX-A11Y-01:
+    title: "Přístupné chyby formuláře"
+    source: project_evidence
+    criteria: {"C1": "Popis chyby sděluje, co je potřeba opravit.", "C2": "Chyba je programově spojená s polem nebo dostupná řízeným způsobem přes fokus.", "C3": "Pokud se požaduje skutečné oznámení, dolož chování asistivní technologie. Pouhá přítomnost atributu nebo snímek oznámení neprokazuje. Ulož snímek, relevantní DOM a případný záznam oznámení."}
+    conditional: {C3: profile_requires_assistive_announcement}
+  UX-L10N-01:
+    title: "Pseudolokalizace a rozložení"
+    kind: reference
+  UX-L10N-02:
+    title: "Místní formáty"
+    kind: reference
+  AI-SEARCH-01:
+    title: "Cena a dostupnost v odpovědi"
+    kind: reference
+  AI-SEARCH-02:
+    title: "Věcná opora citace"
+    kind: reference
+  SEO-TECH-01:
+    title: "Dostupnost a připravenost k indexaci"
+    source: project_evidence
+    criteria: {"C1": "Prioritní URL jsou dostupné a případné přesměrování vede na očekávaný cíl.", "C2": "Nastavení procházení, indexovatelnosti a canonical odpovídá prostředí.", "C3": "Sitemap, interní odkazy a jazykové vazby odpovídají požadovanému rozsahu. Ulož stavy HTTP, návazné URL, relevantní výřezy hlaviček a HTML i zdroj objevení. Skutečnou indexaci eviduj odděleně, pokud je doložená z nástroje vyhledávače."}
+  SEO-VIS-01:
+    title: "Viditelnost v organickém vyhledávání"
+    kind: reference
+  AI-SEARCH-03:
+    title: "Viditelnost webu v AI odpovědích"
+    kind: reference
+  SEO-TECH-02:
+    title: "Strukturovaná data"
+    source: project_evidence
+    criteria: {"C1": "Očekávané typy a vlastnosti lze přečíst a odpovídají profilu kontroly.", "C2": "Hodnoty odpovídají viditelnému nebo jinému určenému referenčnímu obsahu. Ulož výřez značkování, referenční hodnoty a výsledek validace. [Google – testování strukturovaných dat](https://developers.google.com/search/docs/appearance/structured-data/generate-structured-data-with-javascript)"}
+  UX-A11Y-02:
+    title: "Čitelnost a ovládání při zvětšení"
+    source: project_evidence
+    criteria: {"C1": "Povinný obsah zůstává čitelný.", "C2": "Klíčové akce zůstávají dostupné.", "C3": "Obsah se ve stanoveném rozsahu přizpůsobí s doložením případné výjimky. Ulož rozměry viewportu nebo zvětšení, snímky a poslední dosažený stav. [W3C – přizpůsobení rozložení](https://www.w3.org/WAI/WCAG22/Understanding/reflow)"}
+  WEB-ERR-01:
+    title: "Neexistující a odstraněné stránky"
+    source: project_evidence
+    criteria: {"C1": "Kód nebo schválené přesměrování odpovídá očekávání.", "C2": "Veřejná chybová stránka pomůže s návratem, pokud je to požadavek. Ulož HTTP a snímek."}
+  SEO-TECH-04:
+    title: "Titulky a popisy prioritních stránek"
+    source: project_evidence
+    criteria: {"C1": "Titulek výstižně identifikuje stránku.", "C2": "Požadované popisy odpovídají tématu. Ulož hodnoty a URL. Rozsah se týká údajů na stránce."}
+  UX-A11Y-05:
+    title: "Nadpisy, oblasti stránky a textové alternativy"
+    source: project_evidence
+    criteria: {"C1": "Struktura umožňuje orientaci.", "C2": "Funkční prvky mají srozumitelný přístupný název.", "C3": "Důležité obrázky mají přiměřenou alternativu. Ulož výřezy stromu přístupnosti a výsledky položek."}
+  WEB-FORM-02:
+    title: "Validace a zachování vyplněných polí"
+    source: project_evidence
+    criteria: {"C1": "Chyba odpovídá vstupu.", "C2": "Správně zadané hodnoty zůstanou zachované podle zadání. Ulož stavy před a po opravě. Přístupnost hlášky ověří UX-A11Y-01."}
+  WEB-UX-01:
+    title: "Klíčový průchod ve více prohlížečích"
+    source: project_evidence
+    criteria: {"C1": "Cílový stav je dosažen ve všech povinných konfiguracích. Ulož verze, typ emulace a artefakty podle konfigurace."}
+  SEO-TECH-05:
+    title: "Duplicitní URL a filtrování katalogu"
+    kind: reference
+  SEO-TECH-06:
+    title: "Dohledatelnost prioritních stránek"
+    source: project_evidence
+    criteria: {"C1": "Každá povinná stránka má očekávanou přístupovou cestu. Ulož zdroje objevení, cestu a mezery pokrytí."}
+  SEO-LOCAL-01:
+    title: "Konzistence informací o pobočkách"
+    kind: reference
+  SHOP-PRICE-01:
+    title: "Konzistence ceny napříč nákupní cestou"
+    kind: reference
+  SHOP-PROMO-01:
+    title: "Slevový kód a podmínky akce"
+    kind: reference
+  SHOP-FEED-01:
+    title: "Shoda produktového feedu s webem"
+    kind: reference
+  WEB-MEASURE-01:
+    title: "Měření klíčové akce"
+    kind: reference
+  WEB-CONSENT-01:
+    title: "Uložení a změna volby souhlasu"
+    source: interaction
+    criteria: {C1: rejected_choice_persists, C2: configured_measurement_cookies_absent}
+  AI-SEARCH-04:
+    title: "Výsledky AI pro odlišné jazyky a trhy"
+    kind: reference
+  AI-SEARCH-05:
+    title: "Zotavení interního AI hledání bez opory"
+    kind: reference
+  WEB-HTTP-01:
+    title: "HTTPS a smíšený obsah"
+    source: project_evidence
+    criteria: {"C1": "HTTPS a výsledná URL odpovídají projektovému očekávání.", "C2": "Smíšený obsah je rozlišen podle pozorovaného chování a prokázaného zdroje."}
+  SEO-LINK-01:
+    title: "Integrita interních odkazů a kotev"
+    source: project_evidence
+    criteria: {"C1": "Zdrojový odkaz, odpověď cíle a kotva odpovídají očekávání. Timeout je chybějící důkaz."}
+  WEB-FORM-04:
+    title: "Pasivní inventura ochranných signálů formuláře"
+    source: project_evidence
+    criteria: {"C1": "Pasivní ochranné signály jsou doložené a hodnocené v mezích viditelného důkazu."}
+  SEO-CONTENT-02:
+    title: "Extrahovatelnost hlavního obsahu"
+    source: project_evidence
+    criteria: {"C1": "Extrakce hlavního obsahu zachycuje relevantní pasáže a jejich původ."}
+  UX-L10N-03:
+    title: "Čistota lokalizovaného textu"
+    source: project_evidence
+    criteria: {"C1": "Pozorovaný text odpovídá očekávanému jazyku a schváleným výjimkám."}

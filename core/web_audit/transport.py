@@ -80,11 +80,17 @@ def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000):
 
 
 def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
-                    timeout=8, max_bytes=2_000_000, max_requests=80):
+                    timeout=8, max_bytes=2_000_000, max_requests=80, observe=None, observe_error_pages=False, local_post_url=None):
     from playwright.sync_api import Error, sync_playwright
 
     if engine not in ("chromium", "firefox", "webkit") or timeout <= 0 or max_requests < 1:
         raise ValueError("Invalid browser capture profile")
+    if local_post_url is not None:
+        from urllib.parse import urlsplit
+
+        target = urlsplit(scoped_url(local_post_url, scope))
+        if target.hostname not in {"127.0.0.1", "::1"}:
+            raise ValueError("Test form submissions require a local isolated receiver")
     result = {}
     try:
         with sync_playwright() as playwright:
@@ -92,20 +98,25 @@ def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
             try:
                 with browser.new_context(viewport=viewport, service_workers="block", accept_downloads=False) as context:
                     count = 0
+                    posted = False
                     deadline = time.monotonic() + timeout
 
                     def allow(route):
-                        nonlocal count
+                        nonlocal count, posted
                         count += 1
                         try:
                             scoped_url(route.request.url, scope)
                         except ValueError:
                             route.abort()
                             return
+                        method = route.request.method
+                        isolated_post = method == "POST" and route.request.url == local_post_url and not posted
                         if (count > max_requests or time.monotonic() >= deadline
-                                or route.request.method not in ("GET", "HEAD")):
+                                or (method not in ("GET", "HEAD") and not isolated_post)):
                             route.abort()
                             return
+                        if isolated_post:
+                            posted = True
                         try:
                             response = route.fetch(max_redirects=0, timeout=max(1, (deadline - time.monotonic()) * 1000))
                             if 300 <= response.status < 400:
@@ -120,10 +131,22 @@ def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
                     context.route_web_socket("**/*", lambda socket: socket.close())
                     page = context.new_page()
                     page.set_default_timeout(timeout * 1000)
+                    network = {"responses": [], "mixed_content_messages": []}
+                    if "network" in kinds:
+                        page.on("response", lambda item: network["responses"].append(
+                            {"url": item.url, "status": item.status}
+                        ))
+                        page.on("console", lambda item: network["mixed_content_messages"].append(item.text)
+                                if "mixed content" in item.text.casefold() else None)
                     response = page.goto(scoped_url(url, scope), wait_until="domcontentloaded")
                     if response is None:
                         return {}
                     scoped_url(page.url, scope)
+                    if observe is not None and (response.ok or (observe_error_pages and response.status in {404, 410})):
+                        result.update(observe(page, context))
+                    if "network" in kinds:
+                        page.wait_for_load_state("load")
+                        result["network"] = json.dumps(network).encode()
                     if "http" in kinds:
                         headers = Message()
                         for header in response.headers_array():

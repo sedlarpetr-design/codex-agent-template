@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from .capture import collect_snapshot, plan, read_blob, scoped_url, snapshot_ref
-from .scenarios import evaluate, load_catalog
+from .scenarios import evaluate, load_catalog, load_inventory
 
 
 def _canonical(value):
@@ -120,11 +120,11 @@ def enqueue_interaction(queue, descriptor, *, capture_id=None):
 
 
 def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, capture_id=None,
-                     variant=None, profile_context=None, priority=50, interaction_id=None):
+                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None):
     definition = load_catalog()[scenario_id]
     if variant and variant not in definition.get("variants", ()):
         raise ValueError("Unknown scenario variant")
-    if definition.get("capture") and not capture_id:
+    if (definition.get("capture") or measurements) and not capture_id:
         raise ValueError("Scenario requires a capture dependency")
     if scenario_id == "WEB-FORM-03":
         _check_test_submission(profile_context or {})
@@ -134,8 +134,69 @@ def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, 
         depends_on=[(ref, True) for ref in dict.fromkeys((capture_id, interaction_id)) if ref],
         payload={"kind": "web_scenario", "scenario_id": scenario_id, "applicable": applicable,
                  "observations": observations, "capture_id": capture_id, "variant": variant,
-                 "interaction_id": interaction_id},
+                 "interaction_id": interaction_id, "measurements": measurements or {}},
     )
+
+
+def _validate_catalogue(selections, *, capture_available):
+    if not isinstance(selections, dict) or not selections:
+        raise ValueError("Select catalogue IDs explicitly with their project settings")
+    catalogue = load_catalog()
+    inventory = load_inventory()
+    for scenario_id, config in selections.items():
+        if scenario_id not in inventory:
+            raise ValueError(f"Unknown catalogue ID: {scenario_id}")
+        if scenario_id not in catalogue:
+            raise ValueError(f"No criterion evaluator is available for {scenario_id}")
+        if not isinstance(config, dict) or not isinstance(config.get("applicable"), dict):
+            raise ValueError(f"Missing project criteria for {scenario_id}")
+        definition = catalogue[scenario_id]
+        evaluate(scenario_id, definition, config["applicable"], {})
+        variant = config.get("variant")
+        if variant and variant not in definition.get("variants", ()):
+            raise ValueError(f"Unknown scenario variant for {scenario_id}")
+        measurements = config.get("measurements") or {}
+        if not isinstance(measurements, dict) or not measurements.keys() <= config["applicable"].keys():
+            raise ValueError(f"Unknown measurement criterion for {scenario_id}")
+        if (definition.get("capture") or measurements) and not capture_available:
+            raise ValueError(f"Capture dependency is required for {scenario_id}")
+        if scenario_id == "WEB-FORM-03":
+            _check_test_submission(config.get("profile_context") or {})
+
+def enqueue_catalogue(queue, run_id, selections, *, capture_id=None):
+    """Enqueue explicit catalogue IDs after validating the entire selection."""
+    _validate_catalogue(selections, capture_available=bool(capture_id))
+    jobs = {}
+    for scenario_id, config in selections.items():
+        identity = f"{run_id}-{scenario_id}"
+        enqueue_scenario(
+            queue, identity, scenario_id, config["applicable"], config.get("observations") or {},
+            capture_id=capture_id, variant=config.get("variant"),
+            profile_context=config.get("profile_context"), interaction_id=config.get("interaction_id"),
+            measurements=config.get("measurements"),
+        )
+        jobs[scenario_id] = identity
+    return jobs
+
+
+def catalogue_results(queue, jobs):
+    """Return one report row per test scenario, keyed by catalogue ID."""
+    results = {}
+    for scenario_id, entry in load_inventory().items():
+        if entry.get("kind") == "support":
+            continue
+        identity = jobs.get(scenario_id)
+        if identity is None:
+            results[scenario_id] = {"state": "NESPUŠTĚNO", "verdict": None}
+            continue
+        row = queue.get_job(identity)
+        if row is None:
+            raise ValueError(f"Catalogue job is missing: {identity}")
+        results[scenario_id] = {
+            "state": row["state"], "verdict": row["verdict"],
+            "result": json.loads(row["artifact"]) if row.get("artifact") else None,
+        }
+    return results
 
 
 def _completed_artifact(queue, identity):
@@ -159,6 +220,156 @@ def resolve_artifact(root, manifest, url, profile, kind):
         if (row["url"], row["profile"], row["kind"]) == (url, profile, kind):
             return read_blob(root, row["sha256"])
     raise ValueError("Requested evidence is absent from snapshot")
+
+
+SNAPSHOT_MEASUREMENTS = frozenset({
+    "http.status", "http.final_url", "http.redirect_count", "http.header",
+    "html.title", "html.lang", "html.selector_count", "html.selector_text",
+    "html.selector_attribute", "html.json_ld_properties_match",
+    "rendered_dom.selector_count", "rendered_dom.selector_text",
+    "rendered_dom.selector_attribute", "file.sha256",
+    "html.canonical_href", "html.robots_directives", "html.main_text",
+    "html.missing_image_alt_count", "html.form_count", "html.link_targets",
+    "html.active_mixed_content", "html.passive_mixed_content",
+    "html.hreflang_targets", "html.link_target_present", "html.anchor_present",
+    "file.sitemap_urls", "http.cookie_attributes",
+})
+
+
+def _markup_measurement(page, field, binding, *, url):
+    if field in {"active_mixed_content", "passive_mixed_content"}:
+        from .base import check_a2_html_security
+
+        return check_a2_html_security(url, str(page))[field]
+    if field == "canonical_href":
+        canonical = page.select("link[rel~=canonical]")
+        if len(canonical) > 1:
+            raise ValueError("Multiple canonical declarations")
+        return canonical[0].get("href", "") if canonical else ""
+    if field == "robots_directives":
+        return sorted({
+            word.strip().lower()
+            for item in page.select('meta[name="robots" i]')
+            for word in item.get("content", "").split(",") if word.strip()
+        })
+    if field == "main_text":
+        from .extended import strip_boilerplate_text
+
+        return strip_boilerplate_text(str(page))
+    if field == "missing_image_alt_count":
+        return len(page.select('img:not([alt]):not([aria-hidden="true"]):not([role="presentation"])'))
+    if field == "form_count":
+        return len(page.find_all("form"))
+    if field in {"hreflang_targets", "link_target_present"}:
+        from urllib.parse import urljoin
+
+        if field == "hreflang_targets":
+            return {item["hreflang"]: urljoin(url, item["href"])
+                    for item in page.select("link[hreflang][href]")}
+        expected = urljoin(url, binding["target"])
+        return any(urljoin(url, item["href"]) == expected for item in page.select("a[href]"))
+    if field == "anchor_present":
+        return page.find(id=binding["anchor"]) is not None
+    if field == "link_targets":
+        from urllib.parse import urljoin
+
+        return sorted({urljoin(url, item["href"]) for item in page.select("a[href]")})
+    if field == "title":
+        return page.title.get_text(" ", strip=True) if page.title else ""
+    if field == "lang":
+        return page.html.get("lang", "") if page.html else ""
+    if field == "json_ld_properties_match":
+        expected = binding["properties"]
+        if not isinstance(expected, dict) or not expected or "@type" not in expected:
+            raise ValueError("Structured data requires expected properties and a type")
+        records = []
+        for script in page.find_all("script", type="application/ld+json"):
+            try:
+                records.append(json.loads(script.string or script.get_text()))
+            except ValueError:
+                return False
+        while records:
+            node = records.pop()
+            if isinstance(node, list):
+                records.extend(node)
+            elif isinstance(node, dict):
+                if all(key in node and node[key] == value for key, value in expected.items()):
+                    return True
+                records.extend(value for value in node.values() if isinstance(value, (dict, list)))
+        return False
+
+    items = page.select(binding["selector"])
+    if field == "selector_count":
+        return len(items)
+    if len(items) != 1:
+        raise ValueError("The markup selector must match exactly one element")
+    if field == "selector_attribute":
+        return items[0].get(binding["attribute"])
+    return items[0].get_text(" ", strip=True)
+
+
+def snapshot_observations(root, manifest, bindings):
+    """Read configured observations and retain the evidence hash from the snapshot."""
+    from bs4 import BeautifulSoup
+    from bs4.exceptions import ParserRejectedMarkup
+    from soupsieve.util import SelectorSyntaxError
+
+    observations = {}
+    for criterion, binding in bindings.items():
+        try:
+            if "all" in binding:
+                probes = binding["all"]
+                if not isinstance(probes, list) or not probes or any("all" in probe for probe in probes):
+                    continue
+                actual = snapshot_observations(root, manifest, dict(enumerate(probes)))
+                if len(actual) != len(probes) or any(row["actual"] is None for row in actual.values()):
+                    continue
+                observations[criterion] = {
+                    "complete": True,
+                    "actual": all(actual[index]["actual"] == probe["equals"]
+                                  for index, probe in enumerate(probes)),
+                    "evidence": list(dict.fromkeys(ref for row in actual.values() for ref in row["evidence"])),
+                }
+                continue
+            measurement = binding["measurement"]
+            if measurement not in SNAPSHOT_MEASUREMENTS:
+                continue
+            kind, field = measurement.split(".")
+            url = binding.get("url") or manifest["scope"].get("primary_url")
+            profile = binding.get("profile", "default")
+            raw = resolve_artifact(root, manifest, url, profile, kind)
+            digest = sha256(raw).hexdigest()
+            if kind == "http":
+                metadata = json.loads(raw)
+                if field == "redirect_count":
+                    value = len(metadata["redirects"])
+                elif field == "cookie_attributes":
+                    value = metadata["cookies"]
+                elif field == "header":
+                    value = metadata["headers"].get(binding["header"].lower())
+                else:
+                    value = metadata[field]
+            elif kind == "file":
+                if field == "sitemap_urls":
+                    from .base import evaluate_sitemap_xml
+
+                    status = json.loads(resolve_artifact(root, manifest, url, profile, "http"))["status"]
+                    sitemap_verdict, value = evaluate_sitemap_xml(status, raw)
+                    if sitemap_verdict != "PASS":
+                        raise ValueError("The captured sitemap cannot be parsed")
+                else:
+                    value = digest
+            else:
+                page = BeautifulSoup(raw, "html.parser")
+                value = _markup_measurement(page, field, binding, url=url)
+            evidence = [f"artifact://sha256/{digest}"]
+            if measurement == "file.sitemap_urls":
+                http = resolve_artifact(root, manifest, url, profile, "http")
+                evidence.append(f"artifact://sha256/{sha256(http).hexdigest()}")
+            observations[criterion] = {"complete": True, "actual": value, "evidence": evidence}
+        except (KeyError, OSError, TypeError, ValueError, ParserRejectedMarkup, SelectorSyntaxError):
+            continue
+    return observations
 
 
 def enqueue_block(queue, identity, block_id, *, capture_id, observation):
@@ -222,6 +433,10 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
             observations = observe(payload, manifest)
         else:
             observations = payload["observations"] or payload.get("interaction", {}).get("observations", {})
+        if manifest and payload.get("measurements"):
+            observations = {**observations, **snapshot_observations(
+                artifact_root, manifest, payload["measurements"],
+            )}
         reviewed = None
         if job["phase"] == "verify_content" and review is not None:
             requested = payload["verify_cpu"]["content_review"]

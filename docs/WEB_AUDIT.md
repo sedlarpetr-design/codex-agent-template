@@ -16,12 +16,15 @@ Jednotkové testy se spouštějí příkazem
    Sloučí se podle URL a profilu. Souběžné stejné požadavky sdílí jednu úlohu.
    Pro pozdější rozšíření předej předchozí ID v `prior_capture_ids`. Doklad z
    mapování a opětovně použité soubory musí odpovídat rozsahu a čerstvosti.
-3. `enqueue_block` spustí dílčí diagnostiku A1–E3. Příklady vstupního mapování
-   jsou v `templates/web-audit-base.yaml` a `templates/web-audit-extended.yaml`.
-   Diagnostický výsledek má dílčí pokrytí. Katalogový verdikt se určuje z
-   jednotlivých povinných kritérií.
-4. `enqueue_scenario` používá registr 16 schválených případů. Jeho platná
-   očekávání, podmíněná kritéria a skutečná pozorování dodá projektový profil.
+3. Vyber konkrétní katalogová ID podle projektového profilu. Společný registr
+   [webových scénářů](../core/web_audit/scenarios.yaml) obsahuje 52 testovacích
+   a dvě obslužná ID. Chybějící ověřovací kritéria v registru označují
+   referenční položku. Reportuje se jako `NESPUŠTĚNO`.
+4. Pro položky s ověřovacími kritérii používá hostitel `enqueue_catalogue` a
+   předá mapu vybraných ID a jejich nastavení. `catalogue_results` vrátí
+   výsledky pod stejnými ID a u nevybraných položek stav `NESPUŠTĚNO`.
+   Projekt dodá očekávání, podmíněná kritéria a skutečná pozorování.
+   Report uvádí katalogové ID a důkaz ke každému ověřenému kritériu.
    `enqueue_interaction` dovoluje více ověřením sdílet jeden kompatibilní
    záznam podle prostředí, běhu, profilu, akce a očekávání. Test odeslání
    vyžaduje izolovaného příjemce, potvrzené oprávnění a korelační ID.
@@ -52,9 +55,42 @@ totožný scénář, kritérium a odkaz na důkaz. Chybějící či nekompatibil
 podklady znamenají `NEOVĚŘENO`. Konkrétní selektory, URL, jazykové varianty,
 měřicí limity a živá přejímka jsou součástí projektu.
 
-## Podklady
+## Odmítnutí souhlasu
 
-- [Pilíř 1 a společný sběr](https://docs.google.com/document/d/1Kaa1Ebx3Bq3TEfCOTHnIv9K7rV3mHWWvzKwCqoVidYI/edit)
-- [Pilíř 2 a základní sada A1–B4](https://docs.google.com/document/d/1R8vrQ5lKly5x-pgqxz2CZepozfVC7iEk9qyx8dmCwbI/edit)
-- [Pilíř 3 a rozšířená sada C–E](https://docs.google.com/document/d/1sSkVrMJWyWxgh6KifkabpFv2lbruTv3PZUUMGUYfowA/edit)
-- [Kuchařka 16 schválených scénářů a referenční soubory](https://drive.google.com/drive/folders/16JtYY-HE6iKgMWMpQyb212aPADjvprdD)
+Pro `WEB-CONSENT-01` lze použít interakci `reject_consent` nad společným
+snapshotem. Deskriptor obsahuje zachycenou URL, profil, prostředí a ID běhu.
+V `expected` uveď `reject_selector`, `rejected_state_selector` a případně
+`measurement_cookie_prefixes`. C1 ověřuje viditelný stav odmítnutí po
+obnovení stránky. C2 ověřuje jen zadané měřicí cookies na cílovém hostiteli.
+Bez seznamu prefixů zůstane C2 neověřené. Širší měření potřebuje další důkaz.
+
+## Klávesnicový a víceprohlížečový průchod
+
+V interakci `keyboard_journey` pro `UX-WIKI-09` zadej do
+`expected.checkpoints` klávesu, selektor očekávaného prvku a případně
+`focused: true`. Položky s `goal: destination` a `goal: exit` dokládají
+dosažení cíle a možnost odejít. Viditelný indikátor fokusu vyžaduje
+samostatný důkaz.
+
+Pro `WEB-UX-01` použij `cross_browser_journey` se stejnými body průchodu
+a seznamem `expected.browser_profiles`. Nastav v rozsahu alespoň dva
+různé prohlížečové enginy. Důkaz obsahuje konfiguraci, verzi prohlížeče,
+záznam dosažených stavů a snímek.
+
+## Místní přejímka sady
+
+Připrav projektový slovník scénářů pomocí `core.web_audit.profile.enqueue_profile`.
+Profil určí variantu, očekávání a požadavky na interakci nebo měření pro
+jednotlivá ID. Fronta sdílí mapu a snapshot a sestaví katalogový report.
+
+Opakovatelná přejímka je v `testing/tests/test_web_audit_acceptance.py`.
+Pro všech 33 scénářů používá místní stránky, Chromium a Firefox a místní TLS
+certifikát vytvořený pomocí OpenSSL. Ověřuje doložený výsledek pro zvolenou
+variantu každého scénáře. Projektová přejímka doplní povinné varianty,
+selektory, jazykové adresy, rozpočty a konkrétní důkazy. Automatické
+odeslání testovacího formuláře v této šabloně používá jediný povolený POST
+na izolovaném loopback přijímači a kontroluje korelační potvrzení.
+
+## Zdroj katalogu
+
+- [Katalog webových scénářů](https://drive.google.com/file/d/1oxtREfl2mALJiiwMYUOoCoXREBuhgqnE/view)
