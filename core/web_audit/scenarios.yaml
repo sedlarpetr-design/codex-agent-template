@@ -58,6 +58,7 @@ scenarios:
   UX-A11Y-03:
     title: "Přístupné dynamické stavové hlášky"
     source: interaction
+    content_review: [C1]
     criteria: {C1: correct_status_message, C2: programmatic_availability}
   UX-A11Y-04:
     title: "Kontrast textu a ovládacích prvků"
@@ -112,10 +113,14 @@ scenarios:
     kind: reference
   UX-LANG-02:
     title: "Shoda nabídky a podmínek"
-    kind: reference
+    source: translation
+    capture: [html]
+    content_review: [C2]
+    criteria: {C1: localized_fields_present, C2: preserved_meaning}
   UX-A11Y-01:
     title: "Přístupné chyby formuláře"
     source: project_evidence
+    content_review: [C1]
     criteria: {"C1": "Popis chyby sděluje, co je potřeba opravit.", "C2": "Chyba je programově spojená s polem nebo dostupná řízeným způsobem přes fokus.", "C3": "Pokud se požaduje skutečné oznámení, dolož chování asistivní technologie. Pouhá přítomnost atributu nebo snímek oznámení neprokazuje. Ulož snímek, relevantní DOM a případný záznam oznámení."}
     conditional: {C3: profile_requires_assistive_announcement}
   UX-L10N-01:
@@ -155,6 +160,7 @@ scenarios:
   SEO-TECH-04:
     title: "Titulky a popisy prioritních stránek"
     source: project_evidence
+    content_review: [C1, C2]
     criteria: {"C1": "Titulek výstižně identifikuje stránku.", "C2": "Požadované popisy odpovídají tématu. Ulož hodnoty a URL. Rozsah se týká údajů na stránce."}
   UX-A11Y-05:
     title: "Nadpisy, oblasti stránky a textové alternativy"

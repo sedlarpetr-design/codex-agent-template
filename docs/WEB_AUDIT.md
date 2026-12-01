@@ -49,11 +49,13 @@ sběru. Pro vyhodnocení řetězce přesměrování použij HTTP adaptér. Proje
 odpovídá za oddělení prostředí, prohlížečových profilů a odstranění tajemství
 ze zdrojových podkladů.
 
-Výchozí programové ověření nevolá model. Obsahové ověření může proběhnout jen
-s rozhodným důkazem a důvěryhodným adaptérem `review`. Verdikt platí pro
-totožný scénář, kritérium a odkaz na důkaz. Chybějící či nekompatibilní
-podklady znamenají `NEOVĚŘENO`. Konkrétní selektory, URL, jazykové varianty,
-měřicí limity a živá přejímka jsou součástí projektu.
+Webový audit přebírá projektové `llm_routing.defaults` a případná přepsání
+v `llm_routing.roles.verifier_content`. Nastavení `verification.llm_check: false`
+nebo poskytovatel `none` obsahové ověření vypne. Poskytovatel `local` používá
+Ollamu na loopback adrese podle `endpoint`. Výchozí adresa je `127.0.0.1:11435`.
+Ověřovatel používá model a limit role pro kritéria označená `content_review`
+s operátorem `content`, očekáváním a uloženým textovým důkazem.
+Deterministická kritéria se vyhodnocují kódem.
 
 ## Odmítnutí souhlasu
 
@@ -76,6 +78,35 @@ Pro `WEB-UX-01` použij `cross_browser_journey` se stejnými body průchodu
 a seznamem `expected.browser_profiles`. Nastav v rozsahu alespoň dva
 různé prohlížečové enginy. Důkaz obsahuje konfiguraci, verzi prohlížeče,
 záznam dosažených stavů a snímek.
+
+## Plošná měření
+
+Deterministické kritérium může použít vazbu `each_mapped_page` s měřením
+a očekávanou hodnotou `equals`. Sběr automaticky načte URL z připnuté mapy.
+`content_selector` vymezí obsahové stránky. Report uvádí počet prohlédnutých
+stránek, neověřené URL a nálezy s důkazem. Pro hierarchii H1–H6 použij
+`html.heading_sequence_valid`. Titulky a popisy lze zkontrolovat pomocí
+selektorů a jejich počtu.
+
+## Plošné přepínání jazyků
+
+Pro `UX-LANG-01` použij variantu `mapped`, připnutou mapu a v rozsahu
+seznam `content_languages`. Výchozí interakce klikne na viditelný odkaz
+ke každé očekávané jazykové variantě. Volitelný `switcher_selector`
+omezí hledání na přepínač a `identity_selector` vymezí viditelný obsah
+na cíli. Report uvede zdrojovou URL, očekávaný cíl, skutečnou URL, jazyk
+a důkaz pro každý směr. Chybějící očekávaná cílová URL zůstane neověřená
+v praktickém průchodu.
+
+## Významové porovnání jazyků
+
+Scénář `UX-LANG-02` načte HTML všech URL z připnuté mapy. Potřebuje
+obsahové stránky s deklarovaným jazykem a vazbami na odpovídající verze.
+Rozsah může určit `content_languages` a `content_selector`. C1 ověřuje
+dostupnost odpovídajících polí. C2 porovná význam uložených textů přes
+stejné projektové `llm_routing` jako ostatní obsahová kritéria. Použij
+operátor `content` a popis skutečného očekávání. Nezachycené jazykové
+varianty a příliš dlouhé texty se evidují jako nedostatečný důkaz.
 
 ## Místní přejímka sady
 

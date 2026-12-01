@@ -120,7 +120,7 @@ def enqueue_interaction(queue, descriptor, *, capture_id=None):
 
 
 def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, capture_id=None,
-                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None):
+                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None, content_route=None):
     definition = load_catalog()[scenario_id]
     if variant and variant not in definition.get("variants", ()):
         raise ValueError("Unknown scenario variant")
@@ -134,7 +134,8 @@ def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, 
         depends_on=[(ref, True) for ref in dict.fromkeys((capture_id, interaction_id)) if ref],
         payload={"kind": "web_scenario", "scenario_id": scenario_id, "applicable": applicable,
                  "observations": observations, "capture_id": capture_id, "variant": variant,
-                 "interaction_id": interaction_id, "measurements": measurements or {}},
+                 "interaction_id": interaction_id, "measurements": measurements or {},
+                 "content_route": content_route or {"provider": "none"}},
     )
 
 
@@ -163,7 +164,7 @@ def _validate_catalogue(selections, *, capture_available):
         if scenario_id == "WEB-FORM-03":
             _check_test_submission(config.get("profile_context") or {})
 
-def enqueue_catalogue(queue, run_id, selections, *, capture_id=None):
+def enqueue_catalogue(queue, run_id, selections, *, capture_id=None, content_route=None):
     """Enqueue explicit catalogue IDs after validating the entire selection."""
     _validate_catalogue(selections, capture_available=bool(capture_id))
     jobs = {}
@@ -173,7 +174,7 @@ def enqueue_catalogue(queue, run_id, selections, *, capture_id=None):
             queue, identity, scenario_id, config["applicable"], config.get("observations") or {},
             capture_id=capture_id, variant=config.get("variant"),
             profile_context=config.get("profile_context"), interaction_id=config.get("interaction_id"),
-            measurements=config.get("measurements"),
+            measurements=config.get("measurements"), content_route=content_route,
         )
         jobs[scenario_id] = identity
     return jobs
@@ -232,6 +233,7 @@ SNAPSHOT_MEASUREMENTS = frozenset({
     "html.missing_image_alt_count", "html.form_count", "html.link_targets",
     "html.active_mixed_content", "html.passive_mixed_content",
     "html.hreflang_targets", "html.link_target_present", "html.anchor_present",
+    "html.heading_sequence_valid",
     "file.sitemap_urls", "http.cookie_attributes",
 })
 
@@ -241,6 +243,16 @@ def _markup_measurement(page, field, binding, *, url):
         from .base import check_a2_html_security
 
         return check_a2_html_security(url, str(page))[field]
+    if field == "heading_sequence_valid":
+        section = page.select_one(binding.get("selector", "main"))
+        if section is None:
+            raise ValueError("Content section was not captured")
+        headings = [(int(node.name[1]), node.get_text(" ", strip=True))
+                    for node in section.select("h1,h2,h3,h4,h5,h6")]
+        return bool(headings and headings[0][0] == 1
+                    and sum(level == 1 for level, _ in headings) == 1
+                    and all(text for _, text in headings)
+                    and all(second[0] <= first[0] + 1 for first, second in zip(headings, headings[1:])))
     if field == "canonical_href":
         canonical = page.select("link[rel~=canonical]")
         if len(canonical) > 1:
@@ -317,6 +329,42 @@ def snapshot_observations(root, manifest, bindings):
     observations = {}
     for criterion, binding in bindings.items():
         try:
+            if "each_mapped_page" in binding:
+                spec = binding["each_mapped_page"]
+                if not manifest["scope"].get("map_ref") or spec.get("measurement") not in SNAPSHOT_MEASUREMENTS:
+                    continue
+                required = spec.get("content_selector", manifest["scope"].get("content_selector", "main"))
+                profile = spec.get("profile", "default")
+                candidates, failures = 0, []
+                skipped = [gap["url"] for gap in manifest.get("gaps", ())
+                           if gap["kind"] == "html" and gap["profile"] == profile]
+                refs = []
+                for item in manifest["artifacts"]:
+                    if item["kind"] != "html" or item["profile"] != profile:
+                        continue
+                    url = item["url"]
+                    try:
+                        markup = BeautifulSoup(read_blob(root, item["sha256"]), "html.parser")
+                        if not markup.select_one(required):
+                            continue
+                    except (OSError, ValueError, ParserRejectedMarkup):
+                        skipped.append(url)
+                        continue
+                    candidates += 1
+                    measured = snapshot_observations(root, manifest, {criterion: {**spec, "url": url}})
+                    row = measured.get(criterion)
+                    if row is None:
+                        skipped.append(url)
+                        continue
+                    refs.extend(row["evidence"])
+                    if type(row["actual"]) is not type(spec["equals"]) or row["actual"] != spec["equals"]:
+                        failures.append({"url": url, "actual": row["actual"], "evidence": row["evidence"]})
+                observations[criterion] = {
+                    "complete": bool(refs and (failures or not skipped)), "actual": not failures,
+                    "evidence": list(dict.fromkeys(refs)),
+                    "coverage": {"examined_captured_pages": candidates, "unverified": skipped, "failures": failures},
+                }
+                continue
             if "all" in binding:
                 probes = binding["all"]
                 if not isinstance(probes, list) or not probes or any("all" in probe for probe in probes):
@@ -437,12 +485,33 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
             observations = {**observations, **snapshot_observations(
                 artifact_root, manifest, payload["measurements"],
             )}
+        translation_details = None
+        if definition.get("source") == "translation":
+            from .translations import language_observations
+
+            if not manifest or not manifest["scope"].get("map_ref"):
+                raise ValueError("Translation comparison requires a pinned site map")
+            observations, translation_details = language_observations(artifact_root, manifest)
         reviewed = None
         if job["phase"] == "verify_content" and review is not None:
             requested = payload["verify_cpu"]["content_review"]
-            reviewed = review(requested)
+            reviewed = review([
+                {**item, "actual": observations.get(item["criterion_id"], {}).get("actual")}
+                for item in requested
+            ])
         result = evaluate(payload["scenario_id"], definition, payload["applicable"],
                           observations, reviewed=reviewed)
+        for criterion in result["criteria"]:
+            coverage = observations.get(criterion["criterion_id"], {}).get("coverage")
+            if coverage is not None:
+                criterion["coverage"] = coverage
+        if translation_details is not None:
+            result["language_comparison"] = translation_details
+            for criterion in result["criteria"]:
+                if criterion["criterion_id"] == "C2":
+                    criterion.pop("actual", None)
+                    if reviewed and reviewed.get("C2", {}).get("details"):
+                        criterion["review_details"] = reviewed["C2"]["details"]
     else:
         raise ValueError("Unknown web audit job type")
 
@@ -454,5 +523,11 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
     review_ids = {item["criterion_id"] for item in result.get("content_review", ())}
     open_ids = {item["criterion_id"] for item in result.get("criteria", ())
                 if item["verdict"] == "NEOVĚŘENO"}
-    readiness = "ready" if review is not None and review_ids and review_ids == open_ids else "not_needed"
+    if payload.get("content_route", {}).get("provider") == "local":
+        usable_text = any(isinstance(observations.get(key, {}).get("actual"), str)
+                          and observations[key]["actual"].strip() for key in review_ids)
+        can_review = bool(review_ids and (usable_text or (translation_details is not None and "C2" in review_ids)))
+    else:
+        can_review = bool(review_ids and review_ids == open_ids)
+    readiness = "ready" if review is not None and can_review else "not_needed"
     return queue.advance_after_verify_cpu(job["id"], job["token"], readiness, result)

@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 from core.coordinator import Coordinator
 from core.web_audit.profile import enqueue_profile
 from core.web_audit.worker import handle
-from core.web_audit.workflow import catalogue_results
+from core.web_audit.workflow import catalogue_results, enqueue_map
 
 
 class Site(BaseHTTPRequestHandler):
@@ -40,6 +40,17 @@ class Site(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path)
+        if path.path in {"/switch/cs/", "/switch/en/", "/switch/sk/"}:
+            language = path.path.split("/")[2]
+            targets = self.server.language_switch_targets
+            alternatives = "".join(f'<link rel="alternate" hreflang="{code}" href="{url}">'
+                                   for code, url in targets.items())
+            controls = "".join(f'<a href="{url}">{code}</a>' for code, url in targets.items()
+                               if code != language and (language, code) != self.server.missing_switch)
+            self.respond(f'<html lang="{language}"><head>{alternatives}</head>'
+                         f'<body><nav>{controls}</nav><main><h1>Fixture</h1></main></body></html>'.encode(),
+                         "text/html")
+            return
         if path.path == "/receipt/":
             correlation = parse_qs(path.query)["correlation_id"][0]
             self.respond(json.dumps({"correlation_id": correlation,
@@ -409,7 +420,7 @@ class CatalogueAcceptanceTests(TestCase):
                         }},
                     }
                 from core.web_audit.scenarios import load_catalog
-                excluded = {"WEB-HTTP-01"} | (set() if firefox_installed else {"WEB-UX-01"})
+                excluded = {"WEB-HTTP-01", "UX-LANG-02"} | (set() if firefox_installed else {"WEB-UX-01"})
                 self.assertEqual(set(scenarios), set(load_catalog()) - excluded)
                 interaction_count = sum("interaction" in config for config in scenarios.values())
                 with patch.dict(os.environ, {"CODEX_WEB_AUDIT_ARTIFACTS": root}):
@@ -470,5 +481,114 @@ class CatalogueAcceptanceTests(TestCase):
                 row = catalogue_results(queue, plan["jobs"])["WEB-HTTP-01"]
                 self.assertEqual(row["verdict"], "SPLNĚNO", row)
                 self.assertTrue(all(item["evidence"] for item in row["result"]["criteria"]))
+            finally:
+                site.shutdown()
+
+
+    def test_translation_uses_project_route_and_all_linked_languages(self):
+        base = "https://fixture.invalid/"
+        urls = {lang: base + lang + "/" for lang in ("cs", "en", "sk")}
+        texts = {"cs": "Otevřeno v pondělí", "en": "Open on Monday", "sk": "V pondelok je zatvorené"}
+        links = "".join(f'<link rel="alternate" hreflang="{lang}" href="{url}">'
+                        for lang, url in urls.items())
+        pages = {url: {"html": f'<html lang="{lang}"><head>{links}</head><main>{texts[lang]}</main></html>'.encode()}
+                 for lang, url in urls.items()}
+        scope = {"site_id": "translations", "environment": "test", "run_id": "translations",
+                 "allowed_hosts": ["fixture.invalid"], "primary_url": urls["cs"], "content_languages": list(urls)}
+        route = {"provider": "local", "model": "qwen3.5:4b", "max_tokens": 70}
+        profile = {"llm_routing": {"defaults": route}, "scenarios": {
+            "UX-LANG-02": {"applicable": {"C1": eq(True), "C2": {
+                "operator": "content", "expected": "Opening hours must agree in all versions",
+            }}},
+        }}
+
+        def generate(prompt):
+            contradictory = "zatvorené" in prompt
+            status = "FAIL" if contradictory else "PASS"
+            return json.dumps({"status": status, "reason": "Fixture verdict"})
+
+        with TemporaryDirectory() as root, Coordinator() as queue:
+            with patch.dict(os.environ, {"CODEX_WEB_AUDIT_ARTIFACTS": root}), patch(
+                "core.web_audit.worker.collect", side_effect=lambda _scope, url, *_args: pages[url]
+            ), patch("core.web_audit.content_review.local_generator", return_value=generate) as provider:
+                enqueue_map(queue, "map", scope, [{"url": url, "source": "fixture", "status": 200}
+                                                    for url in urls.values()], coverage={"observed": 3})
+                self.assertTrue(handle(queue, queue.claim("fixture")))
+                plan = enqueue_profile(queue, scope, profile, map_job_id="map")
+                for _ in range(3):
+                    self.assertTrue(handle(queue, queue.claim("fixture")))
+            provider.assert_called_once_with(route)
+            row = catalogue_results(queue, plan["jobs"])["UX-LANG-02"]
+            result = row["result"]
+            self.assertEqual(row["verdict"], "NESPLNĚNO")
+            self.assertEqual(result["language_comparison"]["compared_pairs"], 3)
+            self.assertEqual(result["criteria"][1]["review_details"]["confirmed_fields"], 1)
+            self.assertEqual(len(result["criteria"][1]["review_details"]["findings"]), 2)
+
+
+    def test_mapped_measurement_reports_failure_on_second_content_url(self):
+        base = "https://fixture.invalid/"
+        pages = {
+            base + "first/": {"html": b"<main><h1>First</h1><h2>Section</h2></main>"},
+            base + "second/": {"html": b"<main><h1>Second</h1><h3>Skipped level</h3></main>"},
+        }
+        scope = {"site_id": "headings", "environment": "test", "run_id": "headings",
+                 "allowed_hosts": ["fixture.invalid"], "primary_url": base + "first/"}
+        config = {"scenarios": {"UX-A11Y-05": {"applicable": {"C1": eq(True), "C2": eq(True), "C3": eq(True)},
+                   "measurements": {"C1": {"each_mapped_page": {
+                       "measurement": "html.heading_sequence_valid", "equals": True,
+                   }}}}}}
+        with TemporaryDirectory() as root, Coordinator() as queue:
+            with patch.dict(os.environ, {"CODEX_WEB_AUDIT_ARTIFACTS": root}), patch(
+                "core.web_audit.worker.collect", side_effect=lambda _scope, url, *_args: pages[url]
+            ):
+                enqueue_map(queue, "map", scope, [{"url": url, "source": "fixture", "status": 200}
+                                                    for url in pages], coverage={"observed": 2})
+                self.assertTrue(handle(queue, queue.claim("fixture")))
+                plan = enqueue_profile(queue, scope, config, map_job_id="map")
+                for _ in range(2):
+                    self.assertTrue(handle(queue, queue.claim("fixture")))
+            row = catalogue_results(queue, plan["jobs"])["UX-A11Y-05"]
+            criterion = row["result"]["criteria"][0]
+            self.assertEqual(criterion["coverage"]["examined_captured_pages"], 2)
+            self.assertEqual(criterion["coverage"]["failures"][0]["url"], base + "second/")
+            self.assertEqual(criterion["verdict"], "NESPLNĚNO")
+
+
+    def test_mapped_language_switch_checks_all_six_directions(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ModuleNotFoundError:
+            self.skipTest("Playwright is not installed")
+        with sync_playwright() as playwright:
+            if not Path(playwright.chromium.executable_path).exists():
+                self.skipTest("Playwright Chromium is not installed")
+        with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, TemporaryDirectory() as root, Coordinator() as queue:
+            base = f"http://127.0.0.1:{site.server_port}/"
+            urls = {code: f"{base}switch/{code}/" for code in ("cs", "en", "sk")}
+            site.language_switch_targets = urls
+            site.missing_switch = ("sk", "cs")
+            Thread(target=site.serve_forever, daemon=True).start()
+            try:
+                scope = {"site_id": "language-switch", "environment": "test", "run_id": "switch",
+                         "allowed_hosts": ["127.0.0.1"], "allowed_ports": [site.server_port],
+                         "primary_url": urls["cs"], "content_languages": list(urls)}
+                config = {"scenarios": {"UX-LANG-01": {
+                    "variant": "mapped", "applicable": {"C1": eq(True), "C2": eq(True)},
+                }}}
+                with patch.dict(os.environ, {"CODEX_WEB_AUDIT_ARTIFACTS": root}):
+                    enqueue_map(queue, "map", scope, [{"url": url, "source": "fixture", "status": 200}
+                                                        for url in urls.values()], coverage={"observed": 3})
+                    self.assertTrue(handle(queue, queue.claim("fixture")))
+                    plan = enqueue_profile(queue, scope, config, map_job_id="map")
+                    for _ in range(3):
+                        self.assertTrue(handle(queue, queue.claim("fixture")))
+                row = catalogue_results(queue, plan["jobs"])["UX-LANG-01"]
+                switches = row["result"]["criteria"][0]["coverage"]["directions"]
+                self.assertEqual(len(switches), 6)
+                self.assertEqual(sum(item["state"] == "SPLNĚNO" for item in switches), 5)
+                failure = next(item for item in switches if item["state"] == "NESPLNĚNO")
+                self.assertEqual((failure["source_language"], failure["target_language"]), ("sk", "cs"))
+                self.assertEqual(failure["reason"], "switch_control_missing")
             finally:
                 site.shutdown()
