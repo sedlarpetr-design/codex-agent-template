@@ -120,6 +120,13 @@ CREATE INDEX IF NOT EXISTS idx_arch_job_entity ON job(entity_key, domain, create
 CREATE INDEX IF NOT EXISTS idx_arch_job_domain_time ON job(domain, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_arch_job_task ON job(task);
 
+CREATE TABLE IF NOT EXISTS dependency (
+    job_id TEXT NOT NULL,
+    predecessor TEXT NOT NULL,
+    needs_pass INTEGER NOT NULL,
+    PRIMARY KEY (job_id, predecessor)
+);
+
 CREATE TABLE IF NOT EXISTS history (
     id TEXT PRIMARY KEY,
     job_id TEXT NOT NULL,
@@ -224,84 +231,110 @@ class DualSqliteStorage:
         batch_size: int = 500,
         now_ts: float | None = None,
     ) -> dict[str, int]:
-        """Atomically move terminal jobs older than retention_days from hot.db to archive.db."""
+        """Copy closed work, verify the committed copy, then prune the hot database."""
+        empty = {"jobs_moved": 0, "history_moved": 0, "evidence_moved": 0}
         if not self.archive_enabled or not self.archive_path or self.archive_path == ":memory:":
-            return {"jobs_moved": 0, "history_moved": 0, "evidence_moved": 0}
+            return empty
         if retention_days < 0 or batch_size < 1:
             raise ValueError("retention_days must be >= 0 and batch_size >= 1")
 
         cutoff = (now_ts if now_ts is not None else time.time()) - (retention_days * 86400)
-        escaped_path = self.archive_path.replace("'", "''")
-        self.hot.execute(f"ATTACH DATABASE '{escaped_path}' AS arch")
-        try:
+        # Hold the hot write lock across both phases so no dependency or evidence
+        # can appear between selection and deletion. The archive commits separately.
+        with self.hot:
             self.hot.execute("BEGIN IMMEDIATE")
-            try:
-                candidate_rows = self.hot.execute(
-                    """SELECT id, task FROM job
-                       WHERE state IN ('done', 'blocked')
-                         AND updated_at > 0
-                         AND updated_at < ?
-                       ORDER BY updated_at ASC
-                       LIMIT ?""",
-                    (cutoff, batch_size),
-                ).fetchall()
-                if not candidate_rows:
-                    self.hot.execute("COMMIT")
-                    return {"jobs_moved": 0, "history_moved": 0, "evidence_moved": 0}
-
-                job_ids = [row["id"] for row in candidate_rows]
-                placeholders = ",".join("?" for _ in job_ids)
-
-                self.hot.execute(
-                    f"""INSERT OR IGNORE INTO arch.job
-                        SELECT id, domain, entity_key, task, role, resource, phase,
-                               parent_id, children_closed, priority, payload, state,
-                               attempt, same_attempt, max_attempts, token, lease_until,
-                               worker, ready_at, created_at, updated_at, artifact,
-                               verdict, feedback
-                        FROM main.job WHERE id IN ({placeholders})""",
-                    job_ids,
+            job_ids = self._closed_archive_batch(cutoff, batch_size)
+            if not job_ids:
+                return empty
+            self.hot.execute("CREATE TEMP TABLE IF NOT EXISTS archive_batch(id TEXT PRIMARY KEY)")
+            self.hot.execute("DELETE FROM temp.archive_batch")
+            self.hot.executemany("INSERT INTO temp.archive_batch VALUES (?)", ((i,) for i in job_ids))
+            keys = {"job": "id", "history": "job_id", "evidence": "step_id", "dependency": "job_id"}
+            records = {}
+            for table, field in keys.items():
+                cursor = self.hot.execute(
+                    f"SELECT * FROM main.{table} WHERE {field} IN (SELECT id FROM temp.archive_batch)"
                 )
-                hist_moved = self.hot.execute(
-                    f"""INSERT OR IGNORE INTO arch.history
-                        SELECT id, job_id, domain, entity_key, attempt, event, at, details
-                        FROM main.history WHERE job_id IN ({placeholders})""",
-                    job_ids,
-                ).rowcount
-                ev_moved = self.hot.execute(
-                    f"""INSERT OR IGNORE INTO arch.evidence
-                        SELECT task_id, ref, domain, entity_key, step_id, attempt,
-                               evidence_id, type, uri, excerpt, sha256, created_at
-                        FROM main.evidence WHERE step_id IN ({placeholders})""",
-                    job_ids,
-                ).rowcount
+                records[table] = ([column[0] for column in cursor.description],
+                                  [tuple(row) for row in cursor])
 
+            self._commit_archive(records)
+            self._verify_archive(records)
+            for table in ("history", "evidence", "dependency", "job"):
                 self.hot.execute(
-                    f"DELETE FROM main.history WHERE job_id IN ({placeholders})", job_ids
+                    f"DELETE FROM main.{table} WHERE {keys[table]} IN (SELECT id FROM temp.archive_batch)"
                 )
-                self.hot.execute(
-                    f"DELETE FROM main.evidence WHERE step_id IN ({placeholders})", job_ids
-                )
-                self.hot.execute(
-                    f"""DELETE FROM main.dependency
-                        WHERE job_id IN ({placeholders}) OR predecessor IN ({placeholders})""",
-                    [*job_ids, *job_ids],
-                )
-                jobs_deleted = self.hot.execute(
-                    f"DELETE FROM main.job WHERE id IN ({placeholders})", job_ids
-                ).rowcount
+            return {"jobs_moved": len(job_ids), "history_moved": len(records["history"][1]),
+                    "evidence_moved": len(records["evidence"][1])}
 
-                self.hot.execute("COMMIT")
-                return {
-                    "jobs_moved": jobs_deleted,
-                    "history_moved": hist_moved,
-                    "evidence_moved": ev_moved,
-                }
-            except BaseException:
-                self.hot.execute("ROLLBACK")
-                raise
-        finally:
-            self.hot.execute("DETACH DATABASE arch")
+    def _closed_archive_batch(self, cutoff: float, batch_size: int) -> list[str]:
+        rows = self.hot.execute(
+            "SELECT id, domain, task, parent_id, state, children_closed, updated_at FROM job "
+            "ORDER BY updated_at, id"
+        ).fetchall()
+        links = {row["id"]: set() for row in rows}
+        first_by_task = {}
+
+        def link(left, right):
+            if right in links and left != right:
+                links[left].add(right)
+                links[right].add(left)
+
+        for row in rows:
+            identity = row["id"]
+            link(identity, row["parent_id"])
+            first = first_by_task.setdefault((row["domain"], row["task"]), identity)
+            link(identity, first)
+        for edge in self.hot.execute("SELECT job_id, predecessor FROM dependency"):
+            link(edge["job_id"], edge["predecessor"])
+
+        eligible = {row["id"] for row in rows if row["state"] in {"done", "blocked"}
+                    and row["children_closed"] and 0 < row["updated_at"] < cutoff}
+        seen, selected = set(), []
+        for row in rows:
+            identity = row["id"]
+            if identity not in eligible or identity in seen:
+                continue
+            component, remaining = {identity}, [identity]
+            while remaining:
+                neighbors = links[remaining.pop()] - component
+                component.update(neighbors)
+                remaining.extend(neighbors)
+            seen.update(component)
+            if component <= eligible:
+                if selected and len(selected) + len(component) > batch_size:
+                    break
+                selected.extend(sorted(component))
+                if len(selected) >= batch_size:
+                    break
+        return selected
+
+    def _commit_archive(self, records) -> None:
+        with closing(sqlite3.connect(self.archive_path)) as archive, archive:
+            archive.execute("PRAGMA synchronous=FULL")
+            archive.execute("BEGIN IMMEDIATE")
+            for table, (columns, rows) in records.items():
+                fields = ",".join(columns)
+                placeholders = ",".join("?" for _ in columns)
+                archive.executemany(
+                    f"INSERT INTO {table} ({fields}) VALUES ({placeholders}) ON CONFLICT DO NOTHING",
+                    rows,
+                )
+
+    def _verify_archive(self, records) -> None:
+        with closing(sqlite3.connect(self.archive_path)) as archive:
+            for table, (columns, rows) in records.items():
+                fields = ",".join(columns)
+                keys = [row[1] for row in archive.execute(f"PRAGMA table_info({table})") if row[5]]
+                predicate = " AND ".join(f"{key}=?" for key in keys)
+                positions = [columns.index(key) for key in keys]
+                for row in rows:
+                    stored = archive.execute(
+                        f"SELECT {fields} FROM {table} WHERE {predicate}",
+                        tuple(row[position] for position in positions),
+                    ).fetchone()
+                    if stored != row:
+                        raise RuntimeError(f"Archive verification failed for {table}")
 
     def get_entity_history(
         self, entity_key: str, *, domain: str | None = None
@@ -333,7 +366,8 @@ class DualSqliteStorage:
                     UNION ALL
                     SELECT 'archive' AS source, id, domain, entity_key, task, role, phase,
                            state, attempt, verdict, created_at, updated_at, artifact
-                    FROM arch.job WHERE entity_key = ?{domain_filter}
+                    FROM arch.job AS archived WHERE entity_key = ?{domain_filter}
+                      AND NOT EXISTS (SELECT 1 FROM main.job WHERE id = archived.id)
                     ORDER BY created_at DESC""",
                 [*params, *params],
             ).fetchall()
@@ -371,7 +405,8 @@ class DualSqliteStorage:
                     UNION ALL
                     SELECT 'archive' AS source, id, domain, entity_key, task, role, state,
                            attempt, verdict, ready_at, created_at, updated_at
-                    FROM arch.job WHERE created_at >= ?{domain_filter}
+                    FROM arch.job AS archived WHERE created_at >= ?{domain_filter}
+                      AND NOT EXISTS (SELECT 1 FROM main.job WHERE id = archived.id)
                     ORDER BY created_at DESC""",
                 [*params, *params],
             ).fetchall()

@@ -97,20 +97,44 @@ scenarios:
     kind: support
   UX-WIKI-03:
     title: "Košík"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Košík obsahuje očekávané varianty a množství před odebráním i po návratu."
+      C2: "Mezisoučet odpovídá množství, cenám a režimu DPH."
+      C3: "Odebraná varianta se po návratu neobjeví."
   UX-WIKI-04:
     title: "Doprava a osobní odběr"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Dostupné způsoby dopravy a výdejní místo odpovídají konfiguraci."
+      C2: "Cena dopravy a místo odběru odpovídají očekávání."
+      C3: "Termín expedice je odlišen od termínu odběru."
   UX-WIKI-05:
     title: "Checkout bez objednání"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Doprava a platba mají očekávané možnosti."
+      C2: "Celková cena odpovídá položkám a poplatkům."
+      C3: "Průchod končí před objednáním a platbou."
+      C4: "Host může pokračovat bez registrace, pokud je tato cesta požadována."
+    conditional: {C4: project_profile}
   UX-WIKI-06:
     title: "Mobilní průchod"
     source: project_evidence
     criteria: {"C1": "Je doložen průchod přes mobilní navigaci.", "C2": "Dosažený cíl odpovídá službě nebo variantě a ceně.", "C3": "Povinné ovládací prvky jsou čitelné a dostupné v daném zobrazení. Ulož snímky navigace, detailu, cíle a případných překryvů. Emulaci zaznamenej v reportu."}
   UX-WIKI-07:
     title: "Vrácení zboží"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Podmínky vrácení patří správnému trhu a uvádějí požadovanou lhůtu."
+      C2: "Postup vrácení odpovídá podkladům."
+      C3: "Cena nebo pobočka odpovídá pravidlům, pokud je relevantní."
+    conditional: {C3: project_profile}
+    content_review: [C2]
   UX-LANG-02:
     title: "Shoda nabídky a podmínek"
     source: translation
@@ -125,26 +149,59 @@ scenarios:
     conditional: {C3: profile_requires_assistive_announcement}
   UX-L10N-01:
     title: "Pseudolokalizace a rozložení"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "V každém vybraném profilu jsou dostupné očekávané pseudolokalizované texty."
+      C2: "Ovládací prvky jsou čitelné bez ořezu a překryvu."
+      C3: "Klíčový ovládací prvek zůstává použitelný."
   UX-L10N-02:
     title: "Místní formáty"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Vykreslené formáty odpovídají profilu jazyka a trhu."
+      C2: "Původní čísla a měny mají stejnou hodnotu po formátování."
   AI-SEARCH-01:
     title: "Cena a dostupnost v odpovědi"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Uložená odpověď odpovídá variantě ve srovnatelném referenčním podkladu."
+      C2: "Cena a měna odpovídají referenci."
+      C3: "Dostupnost odpovídá referenci ze stejného období."
+    content_review: [C1]
   AI-SEARCH-02:
     title: "Věcná opora citace"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Tvrzení má oporu v uloženém výřezu zdroje."
+      C2: "Povinná citace míří na odpovídající zdroj."
+    conditional: {C2: project_profile}
+    content_review: [C1]
   SEO-TECH-01:
     title: "Dostupnost a připravenost k indexaci"
     source: project_evidence
     criteria: {"C1": "Prioritní URL jsou dostupné a případné přesměrování vede na očekávaný cíl.", "C2": "Nastavení procházení, indexovatelnosti a canonical odpovídá prostředí.", "C3": "Sitemap, interní odkazy a jazykové vazby odpovídají požadovanému rozsahu. Ulož stavy HTTP, návazné URL, relevantní výřezy hlaviček a HTML i zdroj objevení. Skutečnou indexaci eviduj odděleně, pokud je doložená z nástroje vyhledávače."}
   SEO-VIS-01:
     title: "Viditelnost v organickém vyhledávání"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Párové exporty mají doložený kompatibilní rozsah a filtry."
+      C2: "Dotazy a cílové URL mají dostupné metriky oddělené podle poskytovatele."
+      C3: "Doložená hodnota splňuje nakonfigurovaný cíl."
+    conditional: {C3: project_profile}
   AI-SEARCH-03:
     title: "Viditelnost webu v AI odpovědích"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Jsou doloženy odpovědi nebo exporty pro schválenou sadu a rozsah měření."
+      C2: "Citace, zmínky nebo agregované metriky odpovídají uloženým důkazům a jednotkám poskytovatele."
+      C3: "Výsledek splňuje nakonfigurovaný cíl viditelnosti."
+    conditional: {C3: project_profile}
   SEO-TECH-02:
     title: "Strukturovaná data"
     source: project_evidence
@@ -176,36 +233,77 @@ scenarios:
     criteria: {"C1": "Cílový stav je dosažen ve všech povinných konfiguracích. Ulož verze, typ emulace a artefakty podle konfigurace."}
   SEO-TECH-05:
     title: "Duplicitní URL a filtrování katalogu"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Canonical vybraných stránek odpovídá očekávaným absolutním URL."
+      C2: "Indexovatelnost podle HTTP a HTML odpovídá prostředí."
+      C3: "Povinné viditelné odkazy mají očekávané cíle, pokud jsou součástí rozsahu."
+    conditional: {C3: project_profile}
   SEO-TECH-06:
     title: "Dohledatelnost prioritních stránek"
     source: project_evidence
     criteria: {"C1": "Každá povinná stránka má očekávanou přístupovou cestu. Ulož zdroje objevení, cestu a mezery pokrytí."}
   SEO-LOCAL-01:
     title: "Konzistence informací o pobočkách"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Údaje webu odpovídají ověřené referenci."
+      C2: "Údaje uloženého exportu veřejného profilu odpovídají referenci."
   SHOP-PRICE-01:
     title: "Konzistence ceny napříč nákupní cestou"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Porovnání používá stejnou variantu, měnu, trh a režim DPH."
+      C2: "Ceny jednotlivých kroků odpovídají referenci."
+      C3: "Rozpis ceny dává očekávaný součet."
   SHOP-PROMO-01:
     title: "Slevový kód a podmínky akce"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Platný kód má očekávaný dopad na cenu."
+      C2: "Neplatný kód nemění cenu a vrací očekávaný důvod."
+      C3: "Důkazy pocházejí z oddělených testovacích relací."
   SHOP-FEED-01:
     title: "Shoda produktového feedu s webem"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Feed, web a referenční záznam mají stejný trh a srovnatelný okamžik."
+      C2: "SKU, cena, měna, dostupnost a URL odpovídají uložené referenci."
   WEB-MEASURE-01:
     title: "Měření klíčové akce"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Název a povolené parametry události odpovídají specifikaci."
+      C2: "Příjemce potvrdil očekávaný počet událostí se správným korelačním ID."
   WEB-CONSENT-01:
     title: "Uložení a změna volby souhlasu"
     source: interaction
     criteria: {C1: rejected_choice_persists, C2: configured_measurement_cookies_absent}
   AI-SEARCH-04:
     title: "Výsledky AI pro odlišné jazyky a trhy"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Pro každý záměr jsou pokryty všechny povolené jazyky."
+      C2: "Jazyk, trh, měna a odkaz odpovídají příslušné variantě."
+      C3: "Obsah odpovídá schválenému záměru ve všech použitých jazycích."
+    content_review: [C3]
   AI-SEARCH-05:
     title: "Zotavení interního AI hledání bez opory"
-    kind: reference
+    source: project_evidence
+    implementation_batch: catalogue_extension
+    criteria:
+      C1: "Projektová konfigurace a záznam průchodu dokládají přítomnost interního AI hledání."
+      C2: "Při chybějící opoře aplikace uvede očekávané omezení."
+      C3: "Nabídnutá náhradní cesta, pokud je požadovaná, funguje."
+    conditional: {C3: project_profile}
+    content_review: [C2]
   WEB-HTTP-01:
     title: "HTTPS a smíšený obsah"
     source: project_evidence

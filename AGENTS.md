@@ -31,6 +31,20 @@ Codexu; nativní profily a hooky jsou popsány v `.codex/`. Před zpracováním
 - Před navržením dalších testů zkontroluj existující scénáře a důkazy. Použij platný důkaz, pokud pokrývá stejné kritérium, dotčenou revizi a účinnou konfiguraci. Při změně proveď místní regrese bez modelu a nativní běh zaměř na chování agentů, které změna ovlivňuje.
 - Obecně použitelné regrese nalezené v implementaci přenes do společné šablony se syntetickými vstupy. Projektové testy zachovej pro vlastní obchodní pravidla a integrace. Podrobnosti jsou v [návodu k testování](docs/TESTING.md#převzetí-testovacího-modulu).
 
+## Implementace sady nových webových scénářů
+
+Při zadání „zpracuj katalog“ načti aktuální katalog webových scénářů z odkazu dodaného v zadání nebo v dokumentaci projektu. Vyber všechna aktivní ID s podkladem označeným **Schváleno k implementaci**, která v cílové větvi šablony ještě nejsou implementovaná. Stav ve vydané verzi z katalogu porovnej se skutečným registrem, kódem a testy cílové větve. Pokud zadání výslovně omezuje rozsah, použij určenou podmnožinu. Zpracuj ji jako jednu sadu podle kroků níže. Přidej potřebné YAML, Python a kontroly Ověřovatele, spusť testy celé změny a pak předlož jeden závěrečný report. Podklad schválený v katalogu stačí k zahájení implementace.
+
+Při přejímce Web Testera ulož pro každý zapnutý scénář jeho schválený výchozí rozsah a očekávání v projektovém profilu daného prostředí. Při běžném spuštění použij tento rozsah. Chybějící nastavení zachyť v přejímce a označ dotčený scénář jako NEOVĚŘENO.
+
+Před prvním spuštěním Web Testera v implementaci a po každém převzetí nového tagu šablony proveď [kontrolu projektového profilu](docs/WEB_AUDIT.md#kontrola-projektového-profilu-před-během). Nejdřív dolož, které scénáře jsou povolené, které URL vybere každý scénář pro dané prostředí a podle čeho je vyhodnotí. Nová nebo změněná očekávání předlož ke schválení v projektovém PR. Náhled sám nesmí schválit změny konfigurace.
+
+1. Přijmi celý seznam ID nebo soubor se scénáři jako jednu zakázku. Nejdřív projdi všechna ID proti katalogu, kódu a testům připnuté šablony. Urči, co už existuje, co lze převzít a co zbývá doplnit. Změny připrav na jedné pracovní větvi jako společný diff pro PR projektu.
+2. Práci můžeš uvnitř rozdělit do bloků. Pokračuj celou sadou bez průběžného schvalování po blocích. Pokud jednotlivý scénář vyžaduje chybějící podklad nebo oprávnění, zdokumentuj překážku a pokračuj nezávislými scénáři. Schválení konkrétních vnějších akcí se řídí jejich oprávněními.
+3. Použij jednu provozní frontu. Převzatou mapu, snapshot a záznamy interakcí využij při shodě kritéria, prostředí, profilu a požadované revize nebo čerstvosti. URL, selektory a očekávání eviduj v konfiguraci konkrétní implementace.
+4. Spusť místní deterministické regrese. U nového kritéria dolož splnění, porušení a chybějící důkaz. Ověř celý průchod společnou frontou od Koordinátora přes Testera a Ověřovatele po zápis verdiktu.
+5. Předlož jeden závěrečný report za celou sadu se stavem každého ID, důkazy, výsledky skutečně provedených testů a zbývajícími blokacemi. Obecně použitelné změny navrhni do samostatného PR šablony. Zastav se u společné přejímky. Push, sloučení a nasazení mají vlastní schválení.
+
 ## Evidence a předání
 
 - Každou závěrečnou odpověď hlavní relace zakonči jedním strojově čitelným řádkem pro audit bez formátování Markdown. Příklad: `AUDIT stav=hotovo overeni=proslo opravy=0 akce=delegovani,analyza,overeni`.

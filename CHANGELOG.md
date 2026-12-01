@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.7.0 (2026-12-01)
+
+- Add shared queue evaluation for 18 web scenarios using project snapshots and pinned local JSON or CSV evidence.
+- Document catalogue batches and project profile checks during template adoption.
+- Add a public template for tracking implementation version pins, environments and AI adapters.
+- Verify SQLite archive copies before pruning records and close the hot database when archive initialization fails.
+
 ## 2.6.0 (2026-12-01)
 
 - Use the existing project LLM routing for evidence-backed content verification.

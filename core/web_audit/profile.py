@@ -2,7 +2,7 @@
 
 from core.llm_routing import resolve_model_route
 
-from .capture import plan, scoped_url
+from .capture import scoped_url
 from .scenarios import load_catalog
 from .workflow import SNAPSHOT_MEASUREMENTS, _completed_artifact, _validate_catalogue, enqueue_capture, enqueue_catalogue, enqueue_interaction
 
@@ -81,7 +81,6 @@ def enqueue_profile(queue, scope, profile, *, map_job_id=None):
             actions[identity] = action
         prepared[identity] = settings
 
-    plan(requests, scope)
     capture_id = enqueue_capture(queue, scope, requests, map_job_id=map_job_id) if requests else None
     for identity, action in actions.items():
         prepared[identity]["interaction_id"] = enqueue_interaction(queue, action, capture_id=capture_id)

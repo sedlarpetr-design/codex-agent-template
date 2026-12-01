@@ -1,7 +1,8 @@
 # Společné webové kontroly v šabloně
 
 Nainstaluj volitelné závislosti příkazem `python -m pip install -e ".[web-audit]"`.
-Pro místní prohlížečové testy přidej `python -m playwright install chromium`.
+Pro místní prohlížečové testy přidej `python -m playwright install chromium firefox`.
+Pro test smíšeného obsahu musí být na PATH také OpenSSL.
 Jednotkové testy se spouštějí příkazem
 `python -X utf8 -m unittest discover -s testing/tests -v`.
 
@@ -18,8 +19,8 @@ Jednotkové testy se spouštějí příkazem
    mapování a opětovně použité soubory musí odpovídat rozsahu a čerstvosti.
 3. Vyber konkrétní katalogová ID podle projektového profilu. Společný registr
    [webových scénářů](../core/web_audit/scenarios.yaml) obsahuje 52 testovacích
-   a dvě obslužná ID. Chybějící ověřovací kritéria v registru označují
-   referenční položku. Reportuje se jako `NESPUŠTĚNO`.
+   a dvě obslužná ID. Z testovacích scénářů má 34 definovaná kritéria
+   a 18 je referenčních. Referenční položky se reportují jako `NESPUŠTĚNO`.
 4. Pro položky s ověřovacími kritérii používá hostitel `enqueue_catalogue` a
    předá mapu vybraných ID a jejich nastavení. `catalogue_results` vrátí
    výsledky pod stejnými ID a u nevybraných položek stav `NESPUŠTĚNO`.
@@ -108,16 +109,52 @@ stejné projektové `llm_routing` jako ostatní obsahová kritéria. Použij
 operátor `content` a popis skutečného očekávání. Nezachycené jazykové
 varianty a příliš dlouhé texty se evidují jako nedostatečný důkaz.
 
+## Kontrola projektového profilu před během
+
+Před prvním použitím a při každém povýšení šablony ověř odděleně projektové
+profily pro testovací a ostré prostředí. Porovnej povolená katalogová ID,
+varianty, povinné vstupy a očekávání s novou verzí šablony. Adresy a
+očekávání ze zkušebních dat patří do samostatného smoke profilu.
+
+Při převzetí každého zapnutého scénáře ulož do projektového profilu
+výchozí rozsah pro každé používané prostředí. Zapiš schválený seznam URL
+nebo pravidlo výběru z mapy a očekávání potřebná pro verdikt. Při chybějícím
+rozsahu předlož návrh v přejímce povýšení a ponech dotčený scénář
+NEOVĚŘENO do doplnění konfigurace. Běžné spuštění použije uložený rozsah.
+Jednorázový požadavek ho může zúžit bez změny uloženého profilu.
+
+Pro každé zapnuté ID předlož náhled výběru URL. U přímého seznamu uveď
+skutečné URL. U výběru z mapy uveď připnutý map_ref, pravidlo výběru,
+konkrétní vybrané URL a chybějící povinné skupiny. U všech variant uveď,
+které URL a očekávání jsou určené pro dané prostředí a která očekávání
+chybí. Pokud je třeba zjistit strukturu filtrů nebo stránkování,
+zdokumentuj kandidáty z povolené inventury či průchodu. Projekt potvrdí
+zamýšlený canonical, indexovatelnost a další věcná očekávání.
+
+Dosavadní schválené nastavení použij, pokud se jeho pokrytí a význam
+při povýšení nezměnily. Změnu pravidla, rozsahu nebo očekávání předlož
+v PR implementace s náhledem dopadu. Nový katalogový scénář vyžaduje
+projektové zapnutí. Při chybějící konfiguraci označ dotčenou položku jako
+NEOVĚŘENO a uveď konkrétní důvod. Nezávislé připravené kontroly mohou
+pokračovat. Běh eviduje použitý profil, map_ref, je-li potřeba, a seznam
+plánovaných i ověřených URL.
+
 ## Místní přejímka sady
 
 Připrav projektový slovník scénářů pomocí `core.web_audit.profile.enqueue_profile`.
 Profil určí variantu, očekávání a požadavky na interakci nebo měření pro
 jednotlivá ID. Fronta sdílí mapu a snapshot a sestaví katalogový report.
 
-Opakovatelná přejímka je v `testing/tests/test_web_audit_acceptance.py`.
-Pro všech 33 scénářů používá místní stránky, Chromium a Firefox a místní TLS
-certifikát vytvořený pomocí OpenSSL. Ověřuje doložený výsledek pro zvolenou
-variantu každého scénáře. Projektová přejímka doplní povinné varianty,
+Přejímku spustíš příkazem:
+
+```text
+python -X utf8 -m unittest discover -s testing/tests -p "test_web_audit_acceptance.py" -v
+```
+
+Místní průchody pokrývají zvolenou variantu 33 scénářů. Doplňuje je
+samostatná zkouška `UX-LANG-02` s řízenou odpovědí obsahového ověření.
+Pro plný rozsah zkontroluj, že prohlížečové testy nebyly přeskočené
+a že byl dostupný i Firefox a OpenSSL. Projektová přejímka doplní povinné varianty,
 selektory, jazykové adresy, rozpočty a konkrétní důkazy. Automatické
 odeslání testovacího formuláře v této šabloně používá jediný povolený POST
 na izolovaném loopback přijímači a kontroluje korelační potvrzení.
@@ -125,3 +162,66 @@ na izolovaném loopback přijímači a kontroluje korelační potvrzení.
 ## Zdroj katalogu
 
 - [Katalog webových scénářů](https://drive.google.com/file/d/1oxtREfl2mALJiiwMYUOoCoXREBuhgqnE/view)
+
+## Schválené scénáře s projektovými důkazy
+
+Sada katalogu přidává 18 ID do stejné fronty. Profil zapíná konkrétní scénáře v
+`scenarios` a pro každý určuje `applicable`, zdroj měření a očekávání.
+Scénář pracující pouze s uloženými důkazy nepotřebuje novou mapu ani prohlížeč.
+URL a profil pro živá měření určuje projekt. Seznam měření může využít
+jeden společný snapshot. Podmíněné kritérium vynech jen tehdy, když podle
+schváleného profilu pro daný rozsah neplatí.
+
+| ID | Co musí projekt dodat |
+|---|---|
+| UX-WIKI-03 | Záznam místního průchodu košíkem, položky, množství, ceny a režim DPH. |
+| UX-WIKI-04 | Záznam dostupných způsobů dopravy, odběrného místa, ceny a obou termínů. |
+| UX-WIKI-05 | Záznam izolovaného průchodu, nabízené možnosti, rozpis ceny a doložený koncový krok před objednáním. |
+| UX-WIKI-07 | Podmínky vrácení pro určený trh a jejich uložené výřezy. |
+| UX-L10N-01 | Pseudolokalizovanou variantu a důkaz čitelnosti a použitelnosti pro každý zapnutý profil. |
+| UX-L10N-02 | Vykreslené hodnoty a jejich referenční čísla, měny a formáty. |
+| AI-SEARCH-01 | Uloženou odpověď a časově srovnatelnou referenci varianty, ceny a dostupnosti. |
+| AI-SEARCH-02 | Uložené tvrzení, citaci podle profilu a odpovídající výřez zdroje. |
+| SEO-VIS-01 | Párové exporty CSV s přehledem filtrů a jednoznačnou vazbou dotazu a URL. Google a Bing se evidují odděleně. |
+| AI-SEARCH-03 | Schválené dotazy a uložené odpovědi nebo exporty s jednotkami každého poskytovatele. |
+| SEO-TECH-05 | Rozsah URL nebo přiřazenou mapu, očekávaný absolutní canonical, pravidla indexovatelnosti a případné odkazy. Použij měření ze snapshotu. |
+| SEO-LOCAL-01 | Referenční údaje a uložené hodnoty z webu a veřejného profilu. |
+| SHOP-PRICE-01 | Shodnou identitu položky v jednotlivých krocích, referenční cenu a položkový rozpis. |
+| SHOP-PROMO-01 | Záznam oddělených testovacích relací pro platný a neplatný kód. |
+| SHOP-FEED-01 | Export v projektovém formátu CSV, klíč SKU a ověřené údaje webu pro stejný trh a období. |
+| WEB-MEASURE-01 | Zachycenou událost a potvrzení příjemce s korelačním ID a počtem. Samotné odeslání nestačí. |
+| AI-SEARCH-04 | Matici schválených záměrů a jazyků a uloženou odpověď pro každou kombinaci. |
+| AI-SEARCH-05 | Deklarovanou integraci, uloženou reakci na chybějící oporu a případný důkaz náhradní cesty. |
+
+Sběr ze snapshotu nastav přes `measurements` a průchod přes existující
+`interaction`. Pro uložené soubory použij `evidence_bindings`. Klíč případu
+odpovídá například jazyku, období, zařízení nebo variantě. Ulož vstupy pod
+kořen artefaktů daného běhu a připni jejich SHA-256. Hodnota odkazuje na
+pole ve zdrojovém JSON, jednu řádku CSV nebo rozpis k přepočtu. Při chybě
+souboru, neshodě otisku, chybějícím sloupci nebo nejednoznačném řádku důkaz
+nepostačuje a výsledek je `NEOVĚŘENO`. Porovnávané hodnoty v záznamu musí
+pocházet z měření. Údaj o přítomnosti důkazu sám o sobě kritérium nesplňuje.
+
+```yaml
+evidence_bindings:
+  C2:
+    cases:
+      cz-mobile:
+        file: source/cz-mobile.json
+        sha256: "<hash souboru>"
+        path: [product, price]
+        operation: decimal
+```
+
+Očekávaná hodnota v příkladu má typ slovníku, například
+`{cz-mobile: "500"}`. Pro jeden případ lze nastavit `scalar: true`.
+Operace `decimal_total` počítá součet `amount × quantity` z pole položek.
+Operace `csv_row` vyžaduje `match` s přesnými hodnotami klíčových sloupců a
+`fields` se seznamem čtených sloupců. Oddělovač lze určit jako `delimiter`.
+Chybějící řádek se nepřevádí na nulu. Obsahové kritérium s operátorem
+`content` předává podklady existující druhé vrstvě Ověřovatele. Pro lokální
+obsahové posouzení nastav textový výřez jako skalární hodnotu.
+
+Projekt zajišťuje sběr podle svého prostředí. Tato sada nemá vlastní
+přihlášení do konzolí vyhledávačů, odesílání dotazů externím AI službám ani
+univerzální konektory pro checkout, produktové feedy a potvrzení analytiky.
