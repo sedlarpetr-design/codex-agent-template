@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from .capture import collect_snapshot, plan, read_blob, scoped_url, snapshot_ref
+from .catalogue_evidence import read_observations, validate_bindings
 from .scenarios import evaluate, load_catalog, load_inventory
 
 
@@ -120,7 +121,7 @@ def enqueue_interaction(queue, descriptor, *, capture_id=None):
 
 
 def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, capture_id=None,
-                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None, content_route=None):
+                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None, content_route=None, evidence_bindings=None):
     definition = load_catalog()[scenario_id]
     if variant and variant not in definition.get("variants", ()):
         raise ValueError("Unknown scenario variant")
@@ -135,6 +136,7 @@ def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, 
         payload={"kind": "web_scenario", "scenario_id": scenario_id, "applicable": applicable,
                  "observations": observations, "capture_id": capture_id, "variant": variant,
                  "interaction_id": interaction_id, "measurements": measurements or {},
+                 "evidence_bindings": evidence_bindings or {},
                  "content_route": content_route or {"provider": "none"}},
     )
 
@@ -159,6 +161,10 @@ def _validate_catalogue(selections, *, capture_available):
         measurements = config.get("measurements") or {}
         if not isinstance(measurements, dict) or not measurements.keys() <= config["applicable"].keys():
             raise ValueError(f"Unknown measurement criterion for {scenario_id}")
+        bindings = config.get("evidence_bindings", {})
+        validate_bindings(bindings, config["applicable"])
+        if bindings.keys() & measurements.keys():
+            raise ValueError(f"Evidence and snapshots overlap for {scenario_id}")
         if (definition.get("capture") or measurements) and not capture_available:
             raise ValueError(f"Capture dependency is required for {scenario_id}")
         if scenario_id == "WEB-FORM-03":
@@ -175,6 +181,7 @@ def enqueue_catalogue(queue, run_id, selections, *, capture_id=None, content_rou
             capture_id=capture_id, variant=config.get("variant"),
             profile_context=config.get("profile_context"), interaction_id=config.get("interaction_id"),
             measurements=config.get("measurements"), content_route=content_route,
+            evidence_bindings=config.get("evidence_bindings"),
         )
         jobs[scenario_id] = identity
     return jobs
@@ -482,9 +489,12 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
         else:
             observations = payload["observations"] or payload.get("interaction", {}).get("observations", {})
         if manifest and payload.get("measurements"):
+            observations = {key: value for key, value in observations.items() if key not in payload["measurements"]}
             observations = {**observations, **snapshot_observations(
                 artifact_root, manifest, payload["measurements"],
             )}
+        if payload.get("evidence_bindings"):
+            observations = {**observations, **read_observations(artifact_root, payload["evidence_bindings"])}
         translation_details = None
         if definition.get("source") == "translation":
             from .translations import language_observations
@@ -527,6 +537,8 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
         usable_text = any(isinstance(observations.get(key, {}).get("actual"), str)
                           and observations[key]["actual"].strip() for key in review_ids)
         can_review = bool(review_ids and (usable_text or (translation_details is not None and "C2" in review_ids)))
+        if definition.get("implementation_batch") == "catalogue_extension":
+            can_review = can_review and review_ids == open_ids
     else:
         can_review = bool(review_ids and review_ids == open_ids)
     readiness = "ready" if review is not None and can_review else "not_needed"

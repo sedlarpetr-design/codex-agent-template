@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 from unittest import TestCase
+from unittest.mock import patch
 
 from core.coordinator import Coordinator
 from core.storage import ARCHIVE_SCHEMA, StorageConfig, uuid7
@@ -43,6 +44,16 @@ class DualSqliteStorageTests(TestCase):
         ids = [uuid7() for _ in range(200)]
         self.assertEqual(len(set(ids)), 200)
         self.assertTrue(all(len(item) == 36 and item[14] == "7" for item in ids))
+
+    def test_archive_initialization_failure_closes_hot_connection(self):
+        with TemporaryDirectory() as tmp:
+            with patch("core.coordinator.DualSqliteStorage",
+                       side_effect=sqlite3.OperationalError("archive unavailable")) as storage:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "archive unavailable"):
+                    Coordinator(str(Path(tmp) / "hot.db"))
+            hot_connection = storage.call_args.args[0]
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+                hot_connection.execute("SELECT 1")
 
     def test_scheduled_archive_window_and_emergency_threshold(self):
         cfg = StorageConfig.from_dict(
@@ -141,6 +152,77 @@ class DualSqliteStorageTests(TestCase):
                 self.assertEqual({row["source"] for row in timeline}, {"hot", "archive"})
             finally:
                 _close_queue(queue)
+
+    def test_archive_retries_after_commit_before_hot_deletion(self):
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "archive.db"
+            with Coordinator(str(Path(tmp) / "hot.db"), archive_path=archive,
+                             storage_config=StorageConfig(archive_enabled=True)) as queue:
+                queue.enqueue(id="old", task="old", role="tester", resource="cpu",
+                              phase="specialist", payload={}, entity_key="entity")
+                job = queue.claim("worker")
+                queue.finish("old", job["token"], {"ok": True}, verdict="SPLNĚNO")
+                future = time.time() + 8 * 86400
+                with patch.object(queue.storage, "_verify_archive", side_effect=RuntimeError("interrupted")):
+                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                        queue.archive_expired(now_ts=future)
+                self.assertIsNotNone(queue.get_job("old"))
+                self.assertEqual(len(queue.get_entity_history("entity")), 1)
+                self.assertEqual(len(queue.list_queue_window(since_ts=0)), 1)
+                with closing(sqlite3.connect(archive)) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM job").fetchone()[0], 1)
+                self.assertEqual(queue.archive_expired(now_ts=future)["jobs_moved"], 1)
+                self.assertEqual(queue.archive_expired(now_ts=future)["jobs_moved"], 0)
+
+    def test_archive_keeps_live_dependency_and_archives_the_closed_group(self):
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "archive.db"
+            with Coordinator(str(Path(tmp) / "hot.db"), archive_path=archive,
+                             storage_config=StorageConfig(archive_enabled=True)) as queue:
+                for identity in ("source", "dependent"):
+                    queue.enqueue(id=identity, task=identity, role="tester", resource="cpu",
+                                  phase="specialist", payload={})
+                queue.db.execute("INSERT INTO dependency VALUES ('dependent', 'source', 1)")
+                queue.db.commit()
+                job = queue.claim("worker")
+                queue.finish("source", job["token"], {}, verdict="SPLNĚNO")
+                future = time.time() + 8 * 86400
+                self.assertEqual(queue.archive_expired(now_ts=future)["jobs_moved"], 0)
+                job = queue.claim("worker")
+                self.assertEqual(job["id"], "dependent")
+                queue.finish("dependent", job["token"], {}, verdict="SPLNĚNO")
+                self.assertEqual(queue.archive_expired(now_ts=future, batch_size=1)["jobs_moved"], 2)
+                with closing(sqlite3.connect(archive)) as db:
+                    self.assertEqual(db.execute("SELECT * FROM dependency").fetchall(),
+                                     [("dependent", "source", 1)])
+
+    def test_archive_conflict_retains_hot_source(self):
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "archive.db"
+            with Coordinator(str(Path(tmp) / "hot.db"), archive_path=archive,
+                             storage_config=StorageConfig(archive_enabled=True)) as queue:
+                queue.enqueue(id="old", task="old", role="tester", resource="cpu",
+                              phase="specialist", payload={})
+                job = queue.claim("worker")
+                queue.finish("old", job["token"], {}, verdict="SPLNĚNO")
+                future = time.time() + 8 * 86400
+                with closing(sqlite3.connect(archive)) as db, db:
+                    db.execute("""CREATE TRIGGER reject_archive BEFORE INSERT ON job
+                                  BEGIN SELECT RAISE(ABORT, 'copy failed'); END""")
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "copy failed"):
+                    queue.archive_expired(now_ts=future)
+                self.assertIsNotNone(queue.get_job("old"))
+                with closing(sqlite3.connect(archive)) as db, db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM job").fetchone()[0], 0)
+                    db.execute("DROP TRIGGER reject_archive")
+                with patch.object(queue.storage, "_verify_archive", side_effect=RuntimeError):
+                    with self.assertRaises(RuntimeError):
+                        queue.archive_expired(now_ts=future)
+                with closing(sqlite3.connect(archive)) as db, db:
+                    db.execute("UPDATE job SET payload='different' WHERE id='old'")
+                with self.assertRaisesRegex(RuntimeError, "Archive verification failed"):
+                    queue.archive_expired(now_ts=future)
+                self.assertIsNotNone(queue.get_job("old"))
 
     def test_legacy_schemas_preserve_jobs_evidence_and_worker_tokens_on_reopen(self):
         fixtures = Path(__file__).with_name("fixtures")

@@ -254,3 +254,17 @@ Před povýšením zastav procesy staré verze a pořiď konzistentní zálohu S
 Při prvním otevření se schéma aktualizuje a důkazy se ukládají pro každý
 pokus zvlášť. Při návratu ke starší verzi použij zálohu pořízenou před
 aktualizací. Přesun do archivu nech při nasazení vypnutý.
+
+
+### Přejímka archivace SQLite
+
+Archivace je výchozím nastavením vypnutá. Přesouvají se celé uzavřené
+skupiny úloh propojené hierarchií, závislostmi nebo stejným úkolem v doméně.
+Nedokončená nebo příliš nová položka ponechá celou skupinu v hot.db.
+Velikost dávky lze překročit kvůli jedné velké uzavřené skupině.
+
+Zápis do archive.db se potvrdí samostatně. Zpětné čtení porovná záznamy,
+včetně metadat a uložených otisků důkazů. Teprve poté se odstraní zdrojové
+záznamy. Externí soubory důkazů tento přesun nepřemisťuje. Při výpadku před
+smazáním může existovat ověřitelná kopie v obou databázích. Opakování
+stejnou kopii použije a při rozporu zachová zdroj v hot.db.

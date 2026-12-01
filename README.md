@@ -1,6 +1,8 @@
 # Univerzální multi-agentní šablona
 
 Platformově nezávislé jádro multi-agentních workflow s deterministickou
+Přehled projektů a postup evidence verzí a napojení je v [registru implementací](docs/IMPLEMENTATIONS.md).
+
 SQLite frontou, strukturovanými obálkami, nezávislým ověřováním a bezpečnou
 syntézou. Aktuální verze je **2.0.0**; společná pravidla jsou v
 [templates/CORE_RULES.md](templates/CORE_RULES.md), implementační požadavky v

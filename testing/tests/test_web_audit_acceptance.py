@@ -421,7 +421,8 @@ class CatalogueAcceptanceTests(TestCase):
                     }
                 from core.web_audit.scenarios import load_catalog
                 excluded = {"WEB-HTTP-01", "UX-LANG-02"} | (set() if firefox_installed else {"WEB-UX-01"})
-                self.assertEqual(set(scenarios), set(load_catalog()) - excluded)
+                existing = {key for key, entry in load_catalog().items() if not entry.get("implementation_batch")}
+                self.assertEqual(set(scenarios), existing - excluded)
                 interaction_count = sum("interaction" in config for config in scenarios.values())
                 with patch.dict(os.environ, {"CODEX_WEB_AUDIT_ARTIFACTS": root}):
                     plan = enqueue_profile(queue, scope, {"scenarios": scenarios})

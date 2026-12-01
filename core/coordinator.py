@@ -156,27 +156,27 @@ class Coordinator:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, isolation_level=None, timeout=5)
-        self.db.row_factory = sqlite3.Row
         try:
+            self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self._initialize_schema()
+            self.storage_config = storage_config or StorageConfig(
+                hot_db=path,
+                archive_db=archive_path,
+            )
+            effective_archive = (
+                archive_path if archive_path is not None else self.storage_config.archive_db
+            )
+            if path == ":memory:" and archive_path is None:
+                effective_archive = None
+            self.storage = DualSqliteStorage(
+                self.db, archive_path=effective_archive,
+                archive_enabled=self.storage_config.archive_enabled,
+            )
         except BaseException:
             self.db.close()
             raise
-        self.storage_config = storage_config or StorageConfig(
-            hot_db=path,
-            archive_db=archive_path,
-        )
-        effective_archive = (
-            archive_path if archive_path is not None else self.storage_config.archive_db
-        )
-        if path == ":memory:" and archive_path is None:
-            effective_archive = None
-        self.storage = DualSqliteStorage(
-            self.db, archive_path=effective_archive,
-            archive_enabled=self.storage_config.archive_enabled,
-        )
 
     def _initialize_schema(self) -> None:
         with self._transaction():

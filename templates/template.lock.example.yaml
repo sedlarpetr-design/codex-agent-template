@@ -1,0 +1,13 @@
+# Copy to template.lock.yaml in the root of an implementation and fill in the values.
+schema_version: 1
+implementation_id: null
+template:
+  repository: https://github.com/sedlarpetr-design/codex-agent-template
+  tag: null
+  commit: null
+  adoption_pr: null
+agents: {}
+integrations: {}
+environments: {}
+# Each environment records adapter: codex, antigravity, claude or null if unknown.
+# Record the operating system in platform and the execution mode in runtime.
