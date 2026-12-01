@@ -1,0 +1,328 @@
+"""Read-only browser journeys for catalogue criteria."""
+
+import json
+
+from .capture import put_blob, scoped_url
+from .transport import browser_collect
+
+
+def _journey(descriptor, scope, profile):
+    from playwright.sync_api import TimeoutError
+
+    settings = descriptor["expected"]
+    checkpoints = settings["checkpoints"]
+    if not isinstance(checkpoints, list) or not 1 <= len(checkpoints) <= 30:
+        raise ValueError("A browser journey requires 1 to 30 checkpoints")
+    profiles = scope.get("browser_profiles", {})
+    if profile != "default" and profile not in profiles:
+        raise ValueError("Unknown browser profile")
+    options = profiles.get(profile, {})
+    engine = options.get("engine", "chromium")
+
+    def observe(page, context):
+        observed, images = [], {}
+        for step in checkpoints:
+            key = step.get("key")
+            action = step.get("action")
+            action_error = False
+            if action is not None:
+                try:
+                    _apply_action(page, step, scope)
+                except TimeoutError:
+                    action_error = True
+            if key is not None and not action_error:
+                if key not in {"Tab", "Shift+Tab", "Enter", "Escape", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}:
+                    raise ValueError("Unsupported journey key")
+                page.keyboard.press(key)
+            target = page.locator(step["selector"])
+            state = "focused" if step.get("focused") else "visible"
+            try:
+                target.wait_for(state="visible", timeout=2500)
+                matched = state == "visible" or target.evaluate("(el) => el === el.ownerDocument.activeElement")
+            except TimeoutError:
+                matched = False
+            matched = matched and not action_error
+            item = {"key": key, "action": action, "selector": step["selector"], "state": state,
+                    "url": page.url, "matched": matched}
+            if "measurement" in step and matched:
+                item["value"] = _measure(page, target, step)
+            if step.get("focus_outline"):
+                item["focus_outline"] = bool(matched and target.evaluate(r"""el => {
+                    const css = getComputedStyle(el);
+                    return el === document.activeElement && el.matches(':focus-visible')
+                        && !['none', 'hidden'].includes(css.outlineStyle)
+                        && parseFloat(css.outlineWidth) >= 1
+                        && css.outlineColor !== 'transparent'
+                        && !/rgba\(.*[, /]\s*0(?:\.0+)?\)$/.test(css.outlineColor);
+                }"""))
+                images[f"focus-{len(observed)}"] = page.screenshot()
+            observed.append(item)
+        data = {"engine": engine, "browser_version": context.browser.version,
+                "profile": profile, "viewport": page.viewport_size, "checkpoints": observed}
+        return {"journey": json.dumps(data).encode(), "screenshot": page.screenshot(), **images}
+
+    return browser_collect(scope, descriptor["url"], (), engine=engine,
+                           viewport=options.get("viewport"), timeout=30, observe=observe,
+                           observe_error_pages=settings.get("observe_error_pages") is True)
+
+
+def _apply_action(page, step, scope):
+    action = step["action"]
+    if action == "navigate":
+        page.goto(scoped_url(step["url"], scope), wait_until="domcontentloaded")
+    elif action == "reload":
+        page.reload(wait_until="domcontentloaded")
+    elif action == "back":
+        page.go_back(wait_until="domcontentloaded")
+    elif action == "click":
+        page.locator(step["action_selector"]).click(timeout=2500)
+    elif action == "fill":
+        page.locator(step["action_selector"]).fill(step["value"], timeout=2500)
+    else:
+        raise ValueError(f"Unknown browser journey action: {action}")
+
+
+def _measure(page, target, step):
+    measurement = step["measurement"]
+    if measurement == "text":
+        return target.inner_text(timeout=2500)
+    if measurement == "attribute":
+        return target.get_attribute(step["attribute"], timeout=2500)
+    if measurement == "count":
+        return target.count()
+    if measurement == "input_value":
+        return target.input_value(timeout=2500)
+    if measurement == "accessible_snapshot":
+        return target.aria_snapshot(timeout=2500)
+    if measurement == "validation_message":
+        return target.evaluate("(el) => el.validationMessage || ''")
+    if measurement == "live_region":
+        return target.evaluate("""el => {
+            const role = el.getAttribute('role');
+            return el.getAttribute('aria-live') === 'polite' || el.getAttribute('aria-live') === 'assertive'
+                || (!el.hasAttribute('aria-live') && ['status', 'alert', 'log'].includes(role));
+        }""")
+    if measurement == "field_has_error_description":
+        return target.evaluate(r"""(el, expectedId) => {
+            const references = ['aria-describedby', 'aria-errormessage'].flatMap(
+                name => (el.getAttribute(name) || '').split(/\s+/)
+            );
+            const message = document.getElementById(expectedId);
+            return references.includes(expectedId) && Boolean(message && message.innerText.trim())
+                && (el.getAttribute('aria-invalid') === 'true' || el.matches(':invalid'));
+        }""", step["error_id"])
+    if measurement == "visible_text_contrast":
+        return target.evaluate(r"""el => {
+            const rgb = color => {
+                const match = color.match(/^rgb\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)\s*\)$/);
+                return match ? match.slice(1).map(Number) : null;
+            };
+            const text = rgb(getComputedStyle(el).color);
+            if (!text || !el.innerText.trim()) return null;
+            let background = null;
+            for (let ancestor = el; ancestor; ancestor = ancestor.parentElement) {
+                const style = getComputedStyle(ancestor);
+                if (style.opacity !== '1' || style.backgroundImage !== 'none'
+                        || style.filter !== 'none' || style.mixBlendMode !== 'normal') return null;
+                if (background) continue;
+                background = rgb(style.backgroundColor);
+                if (!background && !['transparent', 'rgba(0, 0, 0, 0)'].includes(style.backgroundColor)) return null;
+            }
+            if (!background) return null;
+            const luminance = channels => channels.map(value => value / 255)
+                .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+                .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+            const first = luminance(text), second = luminance(background);
+            return (Math.max(first, second) + .05) / (Math.min(first, second) + .05);
+        }""")
+    if measurement == "url":
+        return page.url
+    if measurement == "horizontal_overflow":
+        return page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+    if measurement == "navigation_provenance":
+        return page.evaluate("""() => {
+            const entry = performance.getEntriesByType('navigation')[0];
+            return Boolean(entry && entry.name === location.href && entry.loadEventEnd > 0);
+        }""")
+    if measurement == "load_ms":
+        return page.evaluate("""() => {
+            const entry = performance.getEntriesByType('navigation')[0];
+            return entry && entry.loadEventEnd > 0 ? entry.loadEventEnd : null;
+        }""")
+    raise ValueError(f"Unknown browser journey measurement: {measurement}")
+
+
+def criterion_journey(descriptor, scope, root):
+    """Run project-configured checkpoints and bind each result to a criterion."""
+    declared = descriptor["expected"]["checkpoints"]
+    criterion_ids = [step["criterion"] for step in declared]
+    result, evidence = _record(_journey(descriptor, scope, descriptor["profile"]), root)
+    if result is None:
+        return {}
+    observations = {}
+    for criterion in dict.fromkeys(criterion_ids):
+        checks = [item for key, item in zip(criterion_ids, result["checkpoints"]) if key == criterion]
+        values = [item["value"] for item in checks if "value" in item]
+        if len(values) == 1 and all(item["matched"] for item in checks):
+            actual = values[0]
+            if actual is None:
+                continue
+        elif any("measurement" in step for step in declared if step["criterion"] == criterion):
+            continue
+        else:
+            actual = all(item["matched"] for item in checks)
+        observations[criterion] = {"complete": True, "actual": actual, "evidence": evidence}
+    return observations
+
+
+def _record(result, root):
+    if not result.get("journey"):
+        return None, []
+    evidence = [f"artifact://sha256/{put_blob(root, raw)}" for raw in result.values()]
+    return json.loads(result["journey"]), evidence
+
+
+def keyboard_journey(descriptor, scope, root):
+    result, evidence = _record(_journey(descriptor, scope, descriptor["profile"]), root)
+    if result is None:
+        return {}
+    checkpoints = result["checkpoints"]
+    declared = descriptor["expected"]["checkpoints"]
+    observations = {}
+    for criterion, goal in (("C1", "destination"), ("C3", "exit")):
+        matching = [item["matched"] for plan, item in zip(declared, checkpoints)
+                    if plan.get("goal") == goal and plan.get("key")]
+        if matching:
+            observations[criterion] = {"complete": True, "actual": all(matching), "evidence": evidence}
+    outlines = [item["focus_outline"] for item in checkpoints if "focus_outline" in item]
+    if outlines:
+        observations["C2"] = {"complete": True, "actual": all(outlines), "evidence": evidence}
+    return observations
+
+
+def cross_browser_journey(descriptor, scope, root):
+    names = descriptor["expected"]["browser_profiles"]
+    if not isinstance(names, list) or not 2 <= len(names) <= 5 or len(set(names)) != len(names):
+        raise ValueError("Select 2 to 5 distinct browser profiles")
+    evidence, engines, passed = [], set(), []
+    for profile in names:
+        result, refs = _record(_journey(descriptor, scope, profile), root)
+        if result is None:
+            return {}
+        engines.add(result["engine"])
+        evidence.extend(refs)
+        passed.append(all(step["matched"] for step in result["checkpoints"]))
+    if len(engines) < 2:
+        return {}
+    return {"C1": {"complete": True, "actual": all(passed), "evidence": evidence}}
+
+def language_switch(descriptor, scope, root):
+    """Observe a configured switch from a captured URL to its equivalent detail."""
+    from playwright.sync_api import TimeoutError
+
+    settings = descriptor["expected"]
+    expected_url = scoped_url(settings["target_url"], scope)
+    expected_lang = settings["target_lang"].casefold().split("-", 1)[0]
+    profile = descriptor["profile"]
+    options = scope.get("browser_profiles", {}).get(profile, {})
+
+    def observe(page, context):
+        before = {"url": page.url, "lang": page.locator("html").get_attribute("lang")}
+        try:
+            page.locator(settings["switch_selector"]).click(timeout=3000)
+            page.wait_for_url(expected_url, wait_until="domcontentloaded", timeout=3500)
+        except TimeoutError:
+            pass
+        after = {
+            "url": page.url, "lang": page.locator("html").get_attribute("lang"),
+            "identity": page.locator(settings["identity_selector"]).first.is_visible(),
+        }
+        direction = before["url"] != after["url"] and after["url"] == expected_url
+        equivalent = direction and (after["lang"] or "").casefold().split("-", 1)[0] == expected_lang and after["identity"]
+        return {"journey": json.dumps({"before": before, "after": after,
+                                      "direction": direction, "equivalent": equivalent}).encode(),
+                "screenshot": page.screenshot()}
+
+    result, evidence = _record(browser_collect(
+        scope, descriptor["url"], (), engine=options.get("engine", "chromium"),
+        viewport=options.get("viewport"), timeout=25, observe=observe,
+    ), root)
+    if result is None:
+        return {}
+    return {
+        criterion: {"complete": True, "actual": result[field], "evidence": evidence}
+        for criterion, field in (("C1", "direction"), ("C2", "equivalent"))
+    }
+
+
+def isolated_form_submission(descriptor, scope, root):
+    """Submit once to a loopback receiver and verify its correlated receipt."""
+    from urllib.parse import urlsplit
+
+    settings = descriptor["expected"]
+    provenance = descriptor.get("profile_context") or {}
+    correlation = provenance.get("correlation_id")
+    if (scope.get("environment") != "test" or provenance.get("authorized_test_form") is not True
+            or provenance.get("isolated_recipient") is not True
+            or not isinstance(correlation, str) or not correlation.strip()):
+        raise ValueError("Submission requires an authorized isolated local fixture")
+    form_url = scoped_url(descriptor["url"], scope)
+    post_url = scoped_url(settings["post_url"], scope)
+    receipt_url = scoped_url(settings["receipt_url"], scope)
+    addresses = [urlsplit(item) for item in (form_url, post_url, receipt_url)]
+    if (addresses[0].hostname not in {"127.0.0.1", "::1"}
+            or len({(item.scheme, item.netloc) for item in addresses}) != 1):
+        raise ValueError("The form and its receiver must share one loopback origin")
+
+    def observe(page, context):
+        page.locator(settings["correlation_selector"]).fill(correlation)
+        with page.expect_response(lambda response: response.url == post_url and response.request.method == "POST"):
+            page.locator(settings["submit_selector"]).click()
+        confirmed = page.locator(settings["confirmation_selector"])
+        confirmed.wait_for(state="visible", timeout=2500)
+        receipt = context.request.get(receipt_url, params={"correlation_id": correlation},
+                                      timeout=2500, max_redirects=0)
+        details = receipt.json() if receipt.ok else {}
+        return {"journey": json.dumps({"correlation_id": correlation,
+                                      "confirmation": confirmed.inner_text(timeout=2500),
+                                      "receipt": details}).encode(), "screenshot": page.screenshot()}
+
+    result, evidence = _record(browser_collect(scope, form_url, (), timeout=25, observe=observe,
+                                               local_post_url=post_url), root)
+    if result is None:
+        return {}
+    receipt = result["receipt"]
+    return {
+        "C1": {"complete": True, "actual": result["confirmation"] == settings["confirmation_text"],
+               "evidence": evidence},
+        "C2": {"complete": bool(receipt), "actual": receipt.get("correlation_id") == correlation
+               and receipt.get("count") == 1, "evidence": evidence},
+    }
+
+
+def secure_navigation(descriptor, scope, root):
+    """Distinguish declared insecure resources from browser-observed blocking."""
+    from .base import check_a2_html_security
+
+    settings = descriptor["expected"]
+    expected_url = scoped_url(settings["target_url"], scope)
+    data = browser_collect(scope, descriptor["url"], ("http", "rendered_dom", "network"))
+    if not {"http", "rendered_dom", "network"} <= data.keys():
+        return {}
+    http = json.loads(data["http"])
+    network = json.loads(data["network"])
+    final_url = http["final_url"]
+    declared = check_a2_html_security(final_url, data["rendered_dom"].decode("utf-8"))
+    active = sorted({item["url"] for item in declared["active_mixed_content"]})
+    passive = sorted({item["url"] for item in declared["passive_mixed_content"]})
+    actual_blocked = sorted({url for url in active
+                             if any(url in message and "blocked" in message.casefold()
+                                    for message in network["mixed_content_messages"])})
+    evidence = [f"artifact://sha256/{put_blob(root, blob)}" for blob in data.values()]
+    return {
+        "C1": {"complete": True, "actual": final_url.startswith("https://") and final_url == expected_url,
+               "evidence": evidence},
+        "C2": {"complete": all(url in actual_blocked for url in active) and not passive,
+               "actual": {"declared_active": active, "declared_passive": passive, "browser_blocked": actual_blocked},
+               "evidence": evidence},
+    }

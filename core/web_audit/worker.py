@@ -1,8 +1,11 @@
 """Default read-only handler for the shared queue lifecycle."""
 
+import json
 import os
 from pathlib import Path
 
+from .capture import put_blob
+from .journeys import criterion_journey, cross_browser_journey, keyboard_journey, language_switch, isolated_form_submission, secure_navigation
 from .transport import browser_collect, http_collect
 from .workflow import handle_job
 
@@ -31,4 +34,81 @@ def handle(queue, job):
     artifact_root = os.environ.get("CODEX_WEB_AUDIT_ARTIFACTS")
     if not artifact_root:
         raise ValueError("Set CODEX_WEB_AUDIT_ARTIFACTS to the audit artifact directory")
-    return handle_job(queue, job, artifact_root=Path(artifact_root), collect=collect)
+    root = Path(artifact_root)
+
+    def interact(descriptor, manifest):
+        collector = {
+            "reject_consent": collect_consent,
+            "keyboard_journey": keyboard_journey,
+            "language_switch": language_switch,
+            "criterion_journey": criterion_journey,
+            "isolated_form_submission": isolated_form_submission,
+            "secure_navigation": secure_navigation,
+            "cross_browser_journey": cross_browser_journey,
+        }.get(descriptor.get("action"))
+        if collector is None or manifest is None:
+            return {}
+        scope = manifest["scope"]
+        if any(descriptor[key] != scope[key] for key in ("environment", "run_id")):
+            return {}
+        if not any(row["url"] == descriptor.get("url") and row["profile"] == descriptor["profile"]
+                   for row in manifest["artifacts"]):
+            return {}
+        return collector(descriptor, scope, root)
+
+    return handle_job(queue, job, artifact_root=root, collect=collect, interact=interact)
+
+
+def collect_consent(descriptor, scope, root):
+    """Observe the configured consent UI and same-host measurement cookies."""
+    from playwright.sync_api import TimeoutError
+
+    settings = descriptor["expected"]
+    reject = settings["reject_selector"]
+    rejected = settings["rejected_state_selector"]
+    prefix = tuple(settings.get("measurement_cookie_prefixes") or ())
+    if not reject or not rejected or any(not item for item in prefix):
+        raise ValueError("Invalid consent selectors or cookie prefixes")
+    url = descriptor["url"]
+
+    def observe(page, context):
+        def cookies():
+            return sorted({item["name"] for item in context.cookies([url])})
+
+        before = cookies()
+        button = page.locator(reject)
+        try:
+            button.wait_for(state="visible", timeout=2500)
+        except TimeoutError:
+            return {"consent": json.dumps({"control_found": False, "before": before}).encode()}
+        button.click()
+        after = cookies()
+        response = page.reload(wait_until="load")
+        if response is None or not response.ok:
+            return {}
+        try:
+            page.locator(rejected).wait_for(state="visible", timeout=2500)
+            persisted = True
+        except TimeoutError:
+            persisted = False
+        return {"consent": json.dumps({
+            "control_found": True, "before": before, "after": after,
+            "reloaded": cookies(), "persisted": persisted,
+        }).encode()}
+
+    result = browser_collect(scope, url, (), timeout=25, observe=observe)
+    if "consent" not in result:
+        return {}
+    raw = result["consent"]
+    actual = json.loads(raw)
+    evidence = [f"artifact://sha256/{put_blob(root, raw)}"]
+    observations = {"C1": {
+        "complete": True, "actual": actual.get("persisted", False), "evidence": evidence,
+    }}
+    if prefix and actual["control_found"]:
+        names = actual["before"] + actual["after"] + actual["reloaded"]
+        observations["C2"] = {
+            "complete": True, "actual": not any(name.startswith(prefix) for name in names),
+            "evidence": evidence,
+        }
+    return observations

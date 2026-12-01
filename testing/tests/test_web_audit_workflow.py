@@ -144,9 +144,9 @@ class WebAuditWorkflowTests(TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 plan([{"url": url, "kinds": ["http"]}], strict)
 
-    def test_all_16_scenarios_have_three_evidence_outcomes(self):
+    def test_registered_scenarios_have_three_evidence_outcomes(self):
         catalog = load_catalog()
-        self.assertEqual(len(catalog), 16)
+        self.assertIn("WEB-CONSENT-01", catalog)
         for identity, definition in catalog.items():
             with self.subTest(scenario=identity):
                 criteria = {code: {"operator": "eq", "expected": True} for code in definition["criteria"]}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0 (2026-12-01)
+
+- Unified catalogue with explicit scenario selection and results keyed by catalogue ID.
+- Shared snapshot and Chromium interaction adapters, including a loopback-only test form receiver.
+- Repeatable local acceptance for 33 scenarios using Chromium, Firefox and a TLS fixture.
+
 ## 2.4.0 (2026-11-30)
 
 - Přidáno společné mapování webu a sběr HTTP, HTML, DOM, snímků a souborů

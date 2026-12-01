@@ -1,4 +1,4 @@
-"""Offline criteria for the 16 approved web scenarios."""
+"""Web scenario catalogue and deterministic criterion evaluation."""
 
 from importlib.resources import files
 import math
@@ -6,9 +6,14 @@ import math
 import yaml
 
 
-def load_catalog():
+def load_inventory():
     document = yaml.safe_load(files(__package__).joinpath("scenarios.yaml").read_text(encoding="utf-8"))
     return document["scenarios"]
+
+
+def load_catalog():
+    """Return scenarios supported by the criterion evaluator."""
+    return {identity: entry for identity, entry in load_inventory().items() if "criteria" in entry}
 
 
 def evaluate(scenario_id, definition, applicable, observations, *, reviewed=None):
