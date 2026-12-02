@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.1 (2026-12-02)
+
+- Let Web Tester projects finalize a selected set of tests through the shared queue and publish an optional JSON report, while keeping individual results available as tests finish.
+- Expose the saved report as input to the existing Synthesizer.
+
 ## 2.7.0 (2026-12-01)
 
 - Add shared queue evaluation for 18 web scenarios using project snapshots and pinned local JSON or CSV evidence.
