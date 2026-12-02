@@ -139,6 +139,36 @@ NEOVĚŘENO a uveď konkrétní důvod. Nezávislé připravené kontroly mohou
 pokračovat. Běh eviduje použitý profil, map_ref, je-li potřeba, a seznam
 plánovaných i ověřených URL.
 
+### Souběh fronty při povýšení
+
+Při povýšení implementace Web Testera použij jako výchozí profil společné
+fronty následující hodnoty. Ulož je v konfiguraci projektu, kterou předává
+svému koordinátoru. Při změně zachovej ostatní schválené limity a nastavení obnovy.
+
+```yaml
+parallelism: 3
+resources:
+  browser: 1
+  verify_cpu: 1
+  llm: 1
+roles:
+  overovatel: 2
+reserve_verify_cpu: true
+```
+
+Hodnoty platí pro celou frontu. Jeden prohlížečový test může běžet s jedním
+programovým a jedním obsahovým ověřením jiných úloh. Python a Ollama jsou
+dvě fáze stejné role `overovatel`, proto potřebují dva sloty role. Na jedné
+úloze fáze dál navazují postupně. Rezervace CPU podrží prostor pro rychlá
+programová ověření. Priorita scénáře řadí připravenou práci v rámci dostupných
+slotů a nastavuje se zvlášť.
+
+V projektovém PR k povýšení dolož, jakou konfiguraci koordinátor skutečně
+načetl, a ověř místní zkouškou, že přidělí současně tři různé úlohy se zdroji
+`browser`, `verify_cpu` a `llm`. Použij řízenou náhradu modelu. Odchylku
+kvůli kapacitě hostitele zapiš a ověř v témže PR. Tato změna nastavení patří
+do postupu povýšení projektu, který používá Web Tester.
+
 ## Místní přejímka sady
 
 Připrav projektový slovník scénářů pomocí `core.web_audit.profile.enqueue_profile`.
@@ -225,3 +255,96 @@ obsahové posouzení nastav textový výřez jako skalární hodnotu.
 Projekt zajišťuje sběr podle svého prostředí. Tato sada nemá vlastní
 přihlášení do konzolí vyhledávačů, odesílání dotazů externím AI službám ani
 univerzální konektory pro checkout, produktové feedy a potvrzení analytiky.
+
+## Průběh a obnova UX-LANG-02
+
+`UX-LANG-02` zůstává jedinou úlohou v hlavní frontě. Programová fáze čte
+připnutý snapshot postupně a používá dočasnou SQLite pro mezivýsledky.
+Plán obsahového ověření uloží do `hot.db` do tabulky `task_item`, kde je
+každá položka navázaná na `job.id`. Identita položky vychází z otisku
+snapshotu, dvojice URL a pole (například H1 nebo hlavní text).
+
+Ověřovatel čte položky v dávkách a ukládá výsledek po každém porovnání.
+Pracovník s vypršelým zámkem už výsledek nezapíše. Po obnovení hlavní
+úlohy se dokončené položky použijí znovu. Rozpracované porovnání bez
+uloženého výsledku se může provést znovu. Při nedostupnosti modelu
+zůstávají nezpracované položky otevřené a platí běžný rozpočet
+technických opakování fronty.
+
+V průběžném výstupu katalogu má scénář pole `items` s počty `total`,
+`completed` a `pending`. Souhrn zároveň zůstává v konečném reportu.
+Při přesunu uzavřené úlohy do archivu se aktuálně přenáší její výsledný
+report. Pracovní položky se odstraní z aktivní databáze spolu s úlohou.
+
+Stejný vzor má smysl pro externě nákladné kroky. Mapování webu
+(`discover`) a pořizování snapshotu (`collect_snapshot`) ještě
+potřebují vlastní ověření obnovy po URL. U programových měření nad
+uloženým snapshotem zvaž checkpoint podle doby a ceny opakování.
+
+### Samostatné jazykové kontroly 02A–02F
+
+Při novém nastavení zvol 02A a požadovanou podmnožinu 02B–F. Starší
+`UX-LANG-02` ponech pro historické profily. Stejný profil nesmí kombinovat
+staré ID s novými. 02A používá matici povinných dvojic, kterou projekt
+může připravit z ověřené mapy variant. Test porovná očekávaný cíl
+s pozorovaným `hreflang`, stavem HTTP a deklarací jazyka. Výjimku
+`allow_missing_hreflang: true` lze uvést u daného páru. Mapu a HTML/HTTP pro
+všechny zvolené testy sdílí jeden snapshot.
+
+| ID | Ověření | Výchozí priorita |
+|---|---|---:|
+| UX-LANG-02A | Matice URL, stav cíle, deklarace jazyka, hreflang | 10 |
+| UX-LANG-02B | Titulek a meta description, případně význam | 30 |
+| UX-LANG-02C | Nadpisy podle selektorů profilu, standardně H1 uvnitř main | 30 |
+| UX-LANG-02D | Měřitelné údaje a očekávání jednotlivých trhů | 15 |
+| UX-LANG-02E | Význam popisů produktů a služeb | 25 |
+| UX-LANG-02F | Význam obchodních podmínek | 20 |
+
+`priority` lze přepsat pro každý scénář. Koordinátor vybírá od nižšího
+čísla mezi připravenými úlohami a kontroluje kapacity. Počítej s
+`parallelism >= 2` a zdroji `verify_cpu` a `llm` alespoň po jednom slotu,
+včetně odpovídající kapacity role `overovatel`. 02A běží před následníky a
+předá i výsledky chybných párů. 02E může vyžadovat 02D přes
+`requires_data: true`. Každá obsahová dávka uvolní slot, přidělení další
+dávky respektuje nastavení priorit. Nastav `batch_size` podle kapacity hostitele.
+
+```yaml
+scenarios:
+  UX-LANG-02A:
+    applicable: {C1: {operator: eq, expected: true}}
+    language:
+      pairs:
+        - url: https://example.invalid/cs/produkt
+          target_url: https://example.invalid/en/product
+          source_language: cs
+          target_language: en
+  UX-LANG-02E:
+    applicable:
+      C1: {operator: eq, expected: "Zachovat omezení použití produktu."}
+    language:
+      batch_size: 8
+      fields:
+        description:
+          selector: "#popis"
+          target_selector: "#description"
+```
+
+U 02B–F nastav `language.fields` podle projektu. Pole podporuje `attribute`,
+`required`, `expected: {source: [...], target: [...]}`, `same_value`,
+`flag_identical` a `review`. Výchozí je přesná hodnota, režim
+`normalize: decimal` umožňuje nastavit `source_separators` a
+`target_separators` s klíči `group` a `decimal`. 02D žádné volání modelu
+neplánuje. 02E a 02F posílají společně vybrané bloky jednoho páru. Příliš
+dlouhý požadavek vyjde jako `NEOVĚŘENO`. Pole, které už bylo ověřeno
+jinde, vyjmi z požadavku nastavením `review: false` a stanov odpovídající
+programové očekávání.
+
+Průběh po dvojicích ukládá `task_item`. JSONL report má pro každý pár
+programový verdikt, stav, výsledný verdikt, důkaz a případný odkaz na
+blokující položku. `catalogue_results` zveřejní programový souhrn už
+během obsahové fáze. Pro suchý průchod nastav ve všech zvolených jazykových
+testech `language.dry_run: true` a při volání `enqueue_profile` předej
+`snapshot_job_id` již dokončeného sběru stejného prostředí a revize.
+Suchý průchod nevolá Ollamu ani web. Ukáže počet plánovaných porovnání,
+dobu programové přípravy a orientační odhad podle `requests_per_hour`
+(výchozí 470).

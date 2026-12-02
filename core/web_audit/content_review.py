@@ -12,10 +12,13 @@ def review_locally(requests, route):
     decisions = {}
     for request in requests:
         text = request.get("actual")
-        if request["scenario_id"] == "UX-LANG-02" and isinstance(text, list):
+        if request["scenario_id"] == "UX-LANG-02" and (isinstance(text, list) or "checkpoint" in request):
             from .translations import review_translation_fields
 
-            verdict, details = review_translation_fields(text, request["expected"], generate)
+            verdict, details = review_translation_fields(text, request["expected"], generate,
+                                                         checkpoint=request.get("checkpoint"))
+            if verdict is None:
+                continue
             decisions[request["criterion_id"]] = {
                 "scenario_id": request["scenario_id"], "criterion_id": request["criterion_id"],
                 "evidence": request["evidence"], "verdict": verdict, "details": details,

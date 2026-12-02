@@ -3,17 +3,22 @@
 from core.llm_routing import resolve_model_route
 
 from .capture import scoped_url
+from .language_checks import CHECKS
 from .scenarios import load_catalog
-from .workflow import SNAPSHOT_MEASUREMENTS, _completed_artifact, _validate_catalogue, enqueue_capture, enqueue_catalogue, enqueue_interaction
+from .workflow import SNAPSHOT_MEASUREMENTS, _completed_artifact, _validate_catalogue, enqueue_capture, enqueue_catalogue, enqueue_interaction, read_snapshot
 
 
-def enqueue_profile(queue, scope, profile, *, map_job_id=None):
+def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=None):
     """Construct one shared capture and bind the observations for selected tests."""
     content_route = resolve_model_route(profile, "verifier_content")
     selections = profile.get("scenarios")
     _validate_catalogue(selections, capture_available=True)
     catalogue = load_catalog()
     requests = list(profile.get("capture_requests", ()))
+    if CHECKS.keys() & selections.keys():
+        for pair in selections["UX-LANG-02A"]["language"]["pairs"]:
+            requests.extend({"url": scoped_url(pair[field], scope), "kinds": ["html", "http"]}
+                            for field in ("url", "target_url"))
     prepared, actions = {}, {}
     for identity, settings in selections.items():
         settings = dict(settings)
@@ -81,7 +86,22 @@ def enqueue_profile(queue, scope, profile, *, map_job_id=None):
             actions[identity] = action
         prepared[identity] = settings
 
-    capture_id = enqueue_capture(queue, scope, requests, map_job_id=map_job_id) if requests else None
+    if snapshot_job_id is None and any(
+        item.get("language", {}).get("dry_run") for identity, item in selections.items() if identity in CHECKS
+    ):
+        raise ValueError("Language preview requires an existing snapshot")
+    if snapshot_job_id is not None:
+        if not set(selections) <= CHECKS.keys() or not all(
+            item.get("language", {}).get("dry_run") for item in selections.values()
+        ):
+            raise ValueError("Pinned snapshot replay supports split language previews only")
+        manifest = read_snapshot(queue, snapshot_job_id)
+        keys = ("site_id", "environment", "revision")
+        if any(manifest["scope"].get(key) != scope.get(key) for key in keys):
+            raise ValueError("Preview snapshot does not match the project scope")
+        capture_id = snapshot_job_id
+    else:
+        capture_id = enqueue_capture(queue, scope, requests, map_job_id=map_job_id) if requests else None
     for identity, action in actions.items():
         prepared[identity]["interaction_id"] = enqueue_interaction(queue, action, capture_id=capture_id)
     jobs = enqueue_catalogue(queue, scope["run_id"], prepared, capture_id=capture_id, content_route=content_route)

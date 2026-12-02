@@ -66,7 +66,21 @@ def handle(queue, job):
             return {}
         return collector(descriptor, scope, root)
 
-    route = json.loads(job["payload"]).get("content_route") or {}
+    payload = json.loads(job["payload"])
+    route = payload.get("content_route") or {}
+    from .language_checks import CHECKS
+
+    if payload.get("scenario_id") in CHECKS:
+        model = None
+        if route.get("provider") == "local":
+            if job["phase"] == "verify_cpu":
+                # A local route is configured. Do not contact the endpoint during planning.
+                model = True
+            else:
+                from core.local_llm import local_generator
+
+                model = local_generator(route)
+        return handle_job(queue, job, artifact_root=root, collect=collect, model=model)
     review = None
     if route.get("provider") == "local":
         def review(requests):
