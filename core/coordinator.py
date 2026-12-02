@@ -591,6 +591,25 @@ class Coordinator:
                 (_json(result), now, job_id, item_id),
             ).rowcount == 1
 
+    def yield_task_items(self, job_id, token):
+        """Release a content slot between batches without consuming a retry."""
+        with self._transaction():
+            now = time.time()
+            row = self.db.execute(
+                """SELECT * FROM job WHERE id=? AND token=? AND state='running'
+                   AND phase='verify_content' AND lease_until>?""",
+                (job_id, token, now),
+            ).fetchone()
+            if row is None:
+                return False
+            self.db.execute(
+                """UPDATE job SET state='pending', same_attempt=1, ready_at=?, updated_at=?,
+                          worker=NULL, token=NULL, lease_until=NULL WHERE id=?""",
+                (now, now, job_id),
+            )
+            self._event(row, "task_items_yielded")
+            return True
+
     def task_items(self, job_id, *, pending_only=False):
         """Yield items in bounded pages without keeping a SQLite cursor across work."""
         after = ""

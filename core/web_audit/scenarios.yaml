@@ -141,6 +141,36 @@ scenarios:
     capture: [html]
     content_review: [C2]
     criteria: {C1: localized_fields_present, C2: preserved_meaning}
+  UX-LANG-02A:
+    title: "Pokrytí jazykových variant"
+    source: split_translation
+    implementation_batch: language_split
+    criteria: {C1: "Pokrytí jazykových variant"}
+  UX-LANG-02B:
+    title: "Lokalizace titulků a metadat"
+    source: split_translation
+    implementation_batch: language_split
+    criteria: {C1: "Lokalizace titulků a metadat"}
+  UX-LANG-02C:
+    title: "Lokalizace nadpisů"
+    source: split_translation
+    implementation_batch: language_split
+    criteria: {C1: "Lokalizace nadpisů"}
+  UX-LANG-02D:
+    title: "Měřitelné údaje napříč jazyky"
+    source: split_translation
+    implementation_batch: language_split
+    criteria: {C1: "Měřitelné údaje napříč jazyky"}
+  UX-LANG-02E:
+    title: "Význam popisů produktů a služeb"
+    source: split_translation
+    implementation_batch: language_split
+    criteria: {C1: "Význam popisů produktů a služeb"}
+  UX-LANG-02F:
+    title: "Význam obchodních podmínek"
+    source: split_translation
+    implementation_batch: language_split
+    criteria: {C1: "Význam obchodních podmínek"}
   UX-A11Y-01:
     title: "Přístupné chyby formuláře"
     source: project_evidence

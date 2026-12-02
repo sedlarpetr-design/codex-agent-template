@@ -250,3 +250,71 @@ Stejný vzor má smysl pro externě nákladné kroky. Mapování webu
 (`discover`) a pořizování snapshotu (`collect_snapshot`) ještě
 potřebují vlastní ověření obnovy po URL. U programových měření nad
 uloženým snapshotem zvaž checkpoint podle doby a ceny opakování.
+
+### Samostatné jazykové kontroly 02A–02F
+
+Při novém nastavení zvol 02A a požadovanou podmnožinu 02B–F. Starší
+`UX-LANG-02` ponech pro historické profily. Stejný profil nesmí kombinovat
+staré ID s novými. 02A používá matici povinných dvojic, kterou projekt
+může připravit z ověřené mapy variant. Test porovná očekávaný cíl
+s pozorovaným `hreflang`, stavem HTTP a deklarací jazyka. Výjimku
+`allow_missing_hreflang: true` lze uvést u daného páru. Mapu a HTML/HTTP pro
+všechny zvolené testy sdílí jeden snapshot.
+
+| ID | Ověření | Výchozí priorita |
+|---|---|---:|
+| UX-LANG-02A | Matice URL, stav cíle, deklarace jazyka, hreflang | 10 |
+| UX-LANG-02B | Titulek a meta description, případně význam | 30 |
+| UX-LANG-02C | Nadpisy podle selektorů profilu, standardně H1 uvnitř main | 30 |
+| UX-LANG-02D | Měřitelné údaje a očekávání jednotlivých trhů | 15 |
+| UX-LANG-02E | Význam popisů produktů a služeb | 25 |
+| UX-LANG-02F | Význam obchodních podmínek | 20 |
+
+`priority` lze přepsat pro každý scénář. Koordinátor vybírá od nižšího
+čísla mezi připravenými úlohami a kontroluje kapacity. Počítej s
+`parallelism >= 2` a zdroji `verify_cpu` a `llm` alespoň po jednom slotu,
+včetně odpovídající kapacity role `overovatel`. 02A běží před následníky a
+předá i výsledky chybných párů. 02E může vyžadovat 02D přes
+`requires_data: true`. Každá obsahová dávka uvolní slot, přidělení další
+dávky respektuje nastavení priorit. Nastav `batch_size` podle kapacity hostitele.
+
+```yaml
+scenarios:
+  UX-LANG-02A:
+    applicable: {C1: {operator: eq, expected: true}}
+    language:
+      pairs:
+        - url: https://example.invalid/cs/produkt
+          target_url: https://example.invalid/en/product
+          source_language: cs
+          target_language: en
+  UX-LANG-02E:
+    applicable:
+      C1: {operator: eq, expected: "Zachovat omezení použití produktu."}
+    language:
+      batch_size: 8
+      fields:
+        description:
+          selector: "#popis"
+          target_selector: "#description"
+```
+
+U 02B–F nastav `language.fields` podle projektu. Pole podporuje `attribute`,
+`required`, `expected: {source: [...], target: [...]}`, `same_value`,
+`flag_identical` a `review`. Výchozí je přesná hodnota, režim
+`normalize: decimal` umožňuje nastavit `source_separators` a
+`target_separators` s klíči `group` a `decimal`. 02D žádné volání modelu
+neplánuje. 02E a 02F posílají společně vybrané bloky jednoho páru. Příliš
+dlouhý požadavek vyjde jako `NEOVĚŘENO`. Pole, které už bylo ověřeno
+jinde, vyjmi z požadavku nastavením `review: false` a stanov odpovídající
+programové očekávání.
+
+Průběh po dvojicích ukládá `task_item`. JSONL report má pro každý pár
+programový verdikt, stav, výsledný verdikt, důkaz a případný odkaz na
+blokující položku. `catalogue_results` zveřejní programový souhrn už
+během obsahové fáze. Pro suchý průchod nastav ve všech zvolených jazykových
+testech `language.dry_run: true` a při volání `enqueue_profile` předej
+`snapshot_job_id` již dokončeného sběru stejného prostředí a revize.
+Suchý průchod nevolá Ollamu ani web. Ukáže počet plánovaných porovnání,
+dobu programové přípravy a orientační odhad podle `requests_per_hour`
+(výchozí 470).

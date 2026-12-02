@@ -9,6 +9,7 @@ import sqlite3
 
 from .capture import collect_snapshot, plan, read_blob, scoped_url, snapshot_ref
 from .catalogue_evidence import read_observations, validate_bindings
+from .language_checks import CHECKS, handle_language_check, validate_settings
 from .scenarios import evaluate, load_catalog, load_inventory
 
 
@@ -122,7 +123,7 @@ def enqueue_interaction(queue, descriptor, *, capture_id=None):
 
 
 def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, capture_id=None,
-                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None, content_route=None, evidence_bindings=None):
+                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None, content_route=None, evidence_bindings=None, language=None, pairing_job=None, data_job=None):
     definition = load_catalog()[scenario_id]
     if variant and variant not in definition.get("variants", ()):
         raise ValueError("Unknown scenario variant")
@@ -133,11 +134,13 @@ def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, 
     return queue.enqueue(
         id=identity, task=identity, role="overovatel", resource="verify_cpu", phase="verify_cpu",
         priority=priority, domain="web_tester",
-        depends_on=[(ref, True) for ref in dict.fromkeys((capture_id, interaction_id)) if ref],
+        depends_on=[(ref, True) for ref in dict.fromkeys((capture_id, interaction_id)) if ref]
+                   + [(ref, False) for ref in (pairing_job, data_job) if ref],
         payload={"kind": "web_scenario", "scenario_id": scenario_id, "applicable": applicable,
                  "observations": observations, "capture_id": capture_id, "variant": variant,
                  "interaction_id": interaction_id, "measurements": measurements or {},
                  "evidence_bindings": evidence_bindings or {},
+                 "language": language or {}, "pairing_job": pairing_job, "data_job": data_job,
                  "content_route": content_route or {"provider": "none"}},
     )
 
@@ -145,6 +148,7 @@ def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, 
 def _validate_catalogue(selections, *, capture_available):
     if not isinstance(selections, dict) or not selections:
         raise ValueError("Select catalogue IDs explicitly with their project settings")
+    validate_settings(selections)
     catalogue = load_catalog()
     inventory = load_inventory()
     for scenario_id, config in selections.items():
@@ -155,6 +159,10 @@ def _validate_catalogue(selections, *, capture_available):
         if not isinstance(config, dict) or not isinstance(config.get("applicable"), dict):
             raise ValueError(f"Missing project criteria for {scenario_id}")
         definition = catalogue[scenario_id]
+        if type(config.get("priority", 50)) is not int:
+            raise ValueError(f"Invalid priority for {scenario_id}")
+        if scenario_id in CHECKS and not capture_available:
+            raise ValueError("Split language checks require a shared snapshot")
         evaluate(scenario_id, definition, config["applicable"], {})
         variant = config.get("variant")
         if variant and variant not in definition.get("variants", ()):
@@ -175,7 +183,10 @@ def enqueue_catalogue(queue, run_id, selections, *, capture_id=None, content_rou
     """Enqueue explicit catalogue IDs after validating the entire selection."""
     _validate_catalogue(selections, capture_available=bool(capture_id))
     jobs = {}
-    for scenario_id, config in selections.items():
+    ordered = sorted(selections, key=lambda key: 0 if key == "UX-LANG-02A" else 1 if key == "UX-LANG-02D" else 2)
+    for scenario_id in ordered:
+        config = selections[scenario_id]
+        language = config.get("language") or {}
         identity = f"{run_id}-{scenario_id}"
         enqueue_scenario(
             queue, identity, scenario_id, config["applicable"], config.get("observations") or {},
@@ -183,6 +194,9 @@ def enqueue_catalogue(queue, run_id, selections, *, capture_id=None, content_rou
             profile_context=config.get("profile_context"), interaction_id=config.get("interaction_id"),
             measurements=config.get("measurements"), content_route=content_route,
             evidence_bindings=config.get("evidence_bindings"),
+            priority=config.get("priority", CHECKS.get(scenario_id, 50)), language=language,
+            pairing_job=jobs.get("UX-LANG-02A") if scenario_id in CHECKS else None,
+            data_job=jobs.get("UX-LANG-02D") if language.get("requires_data") else None,
         )
         jobs[scenario_id] = identity
     return jobs
@@ -205,7 +219,9 @@ def catalogue_results(queue, jobs):
             "state": row["state"], "verdict": row["verdict"],
             "result": json.loads(row["artifact"]) if row.get("artifact") else None,
         }
-        if scenario_id == "UX-LANG-02":
+        if scenario_id in CHECKS and results[scenario_id]["result"] is None:
+            results[scenario_id]["result"] = json.loads(row["payload"]).get("verify_cpu")
+        if scenario_id == "UX-LANG-02" or scenario_id in CHECKS:
             progress = queue.task_item_progress(identity)
             if progress["total"]:
                 results[scenario_id]["items"] = progress
@@ -441,7 +457,7 @@ def enqueue_block(queue, identity, block_id, *, capture_id, observation):
     )
 
 
-def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None, interact=None):
+def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None, interact=None, model=None):
     payload = json.loads(job["payload"])
     if payload["kind"] == "WEB-MAP-00":
         result = build_map(payload["scope"], payload["inventory"], coverage=payload["coverage"],
@@ -463,6 +479,8 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
         return queue.finish(job["id"], job["token"], manifest, verdict="SPLNĚNO")
 
     manifest = read_snapshot(queue, payload["capture_id"]) if payload.get("capture_id") else None
+    if payload.get("scenario_id") in CHECKS:
+        return handle_language_check(queue, job, payload, manifest, artifact_root, model)
     if payload["kind"] == "web_interaction":
         if interact is None:
             raise ValueError("No trusted interaction collector was configured")

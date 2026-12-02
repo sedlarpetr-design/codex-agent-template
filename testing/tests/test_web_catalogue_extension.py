@@ -43,7 +43,7 @@ def run(root, selections, review=None):
 class CatalogueExtensionTests(TestCase):
     def test_all_new_criteria_through_the_shared_queue(self):
         catalogue = load_catalog()
-        self.assertEqual(SCENARIOS, {key for key, entry in catalogue.items() if entry.get("implementation_batch")})
+        self.assertEqual(SCENARIOS, {key for key, entry in catalogue.items() if entry.get("implementation_batch") == "catalogue_extension"})
         with TemporaryDirectory() as root:
             for status, value in (("SPLNĚNO", 12), ("NESPLNĚNO", 13), ("NEOVĚŘENO", None)):
                 with self.subTest(status=status):

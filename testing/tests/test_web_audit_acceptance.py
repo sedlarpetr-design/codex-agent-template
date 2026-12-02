@@ -436,7 +436,7 @@ class CatalogueAcceptanceTests(TestCase):
                         self.assertEqual(report[identity]["verdict"], "SPLNĚNO")
                         self.assertTrue(all(c["evidence"] for c in report[identity]["result"]["criteria"]))
                 self.assertEqual(site.receipts, {"fixture-only": 1})
-                self.assertEqual(sum(row["state"] == "NESPUŠTĚNO" for row in report.values()), 52 - len(scenarios))
+                self.assertEqual(sum(row["state"] == "NESPUŠTĚNO" for row in report.values()), 58 - len(scenarios))
             finally:
                 site.shutdown()
 
