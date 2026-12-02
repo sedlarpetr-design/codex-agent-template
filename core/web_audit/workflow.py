@@ -1,5 +1,6 @@
 """Queue integration for WEB-MAP-00, WEB-CAPTURE-00 and catalogue scenarios."""
 
+from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -204,6 +205,10 @@ def catalogue_results(queue, jobs):
             "state": row["state"], "verdict": row["verdict"],
             "result": json.loads(row["artifact"]) if row.get("artifact") else None,
         }
+        if scenario_id == "UX-LANG-02":
+            progress = queue.task_item_progress(identity)
+            if progress["total"]:
+                results[scenario_id]["items"] = progress
     return results
 
 
@@ -501,14 +506,48 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
 
             if not manifest or not manifest["scope"].get("map_ref"):
                 raise ValueError("Translation comparison requires a pinned site map")
-            observations, translation_details = language_observations(artifact_root, manifest)
+            saved_cpu = payload.get("verify_cpu", {})
+            if job["phase"] == "verify_content" and saved_cpu.get("translation_checkpoints"):
+                translation_details = saved_cpu["language_comparison"]
+                observations = {
+                    item["criterion_id"]: {"actual": item.get("actual"), "evidence": item["evidence"],
+                                           "complete": item["verdict"] != "NEOVĚŘENO"}
+                    for item in saved_cpu["criteria"]
+                }
+                observations["C2"]["complete"] = True
+            elif job["phase"] == "verify_cpu":
+                with closing(sqlite3.connect("")) as staging:
+                    staging.execute("CREATE TABLE plan (item_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+
+                    def stage(row):
+                        item_id = _ref([manifest["snapshot_ref"], row["url"], row["target_url"], row["field"]])
+                        staging.execute("INSERT INTO plan VALUES (?, ?)", (item_id, json.dumps(row)))
+
+                    observations, translation_details = language_observations(
+                        artifact_root, manifest, on_pair=stage,
+                    )
+                    if observations["C2"]["complete"] and not queue.seed_task_items(job["id"], job["token"], (
+                        (item_id, json.loads(data)) for item_id, data in staging.execute("SELECT * FROM plan")
+                    )):
+                        return False
+            else:
+                observations, translation_details = language_observations(artifact_root, manifest)
         reviewed = None
         if job["phase"] == "verify_content" and review is not None:
             requested = payload["verify_cpu"]["content_review"]
-            reviewed = review([
+            requests = [
                 {**item, "actual": observations.get(item["criterion_id"], {}).get("actual")}
                 for item in requested
-            ])
+            ]
+            if translation_details is not None and payload["verify_cpu"].get("translation_checkpoints"):
+                requests[0]["actual"] = (
+                    {**row, "_item_id": item_id, "_result": outcome}
+                    for item_id, row, outcome in queue.task_items(job["id"])
+                )
+                requests[0]["checkpoint"] = lambda item_id, result: queue.finish_task_item(
+                    job["id"], job["token"], item_id, result,
+                )
+            reviewed = review(requests)
         result = evaluate(payload["scenario_id"], definition, payload["applicable"],
                           observations, reviewed=reviewed)
         for criterion in result["criteria"]:
@@ -517,6 +556,11 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
                 criterion["coverage"] = coverage
         if translation_details is not None:
             result["language_comparison"] = translation_details
+            progress = queue.task_item_progress(job["id"])
+            if progress["total"]:
+                result["translation_checkpoints"] = True
+                result["language_comparison"] = {**translation_details, "items": progress}
+
             for criterion in result["criteria"]:
                 if criterion["criterion_id"] == "C2":
                     criterion.pop("actual", None)
@@ -527,7 +571,11 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
 
     if manifest:
         result["snapshot_ref"] = manifest["snapshot_ref"]
-    result["retry_class"] = "none"
+    progress = result.get("language_comparison", {}).get("items", {})
+    incomplete_review = job["phase"] == "verify_content" and bool(progress.get("pending"))
+    result["retry_class"] = "technical" if incomplete_review else "none"
+    if incomplete_review:
+        result["verdict"] = "NEOVĚŘENO"
     if job["phase"] == "verify_content":
         return queue.finish_verification(job["id"], job["token"], result, result["verdict"])
     review_ids = {item["criterion_id"] for item in result.get("content_review", ())}

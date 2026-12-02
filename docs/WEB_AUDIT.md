@@ -225,3 +225,28 @@ obsahové posouzení nastav textový výřez jako skalární hodnotu.
 Projekt zajišťuje sběr podle svého prostředí. Tato sada nemá vlastní
 přihlášení do konzolí vyhledávačů, odesílání dotazů externím AI službám ani
 univerzální konektory pro checkout, produktové feedy a potvrzení analytiky.
+
+## Průběh a obnova UX-LANG-02
+
+`UX-LANG-02` zůstává jedinou úlohou v hlavní frontě. Programová fáze čte
+připnutý snapshot postupně a používá dočasnou SQLite pro mezivýsledky.
+Plán obsahového ověření uloží do `hot.db` do tabulky `task_item`, kde je
+každá položka navázaná na `job.id`. Identita položky vychází z otisku
+snapshotu, dvojice URL a pole (například H1 nebo hlavní text).
+
+Ověřovatel čte položky v dávkách a ukládá výsledek po každém porovnání.
+Pracovník s vypršelým zámkem už výsledek nezapíše. Po obnovení hlavní
+úlohy se dokončené položky použijí znovu. Rozpracované porovnání bez
+uloženého výsledku se může provést znovu. Při nedostupnosti modelu
+zůstávají nezpracované položky otevřené a platí běžný rozpočet
+technických opakování fronty.
+
+V průběžném výstupu katalogu má scénář pole `items` s počty `total`,
+`completed` a `pending`. Souhrn zároveň zůstává v konečném reportu.
+Při přesunu uzavřené úlohy do archivu se aktuálně přenáší její výsledný
+report. Pracovní položky se odstraní z aktivní databáze spolu s úlohou.
+
+Stejný vzor má smysl pro externě nákladné kroky. Mapování webu
+(`discover`) a pořizování snapshotu (`collect_snapshot`) ještě
+potřebují vlastní ověření obnovy po URL. U programových měření nad
+uloženým snapshotem zvaž checkpoint podle doby a ceny opakování.

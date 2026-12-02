@@ -97,6 +97,15 @@ CREATE TABLE IF NOT EXISTS evidence (
     PRIMARY KEY (task_id, step_id, attempt, ref)
 );
 
+CREATE TABLE IF NOT EXISTS task_item (
+    job_id TEXT NOT NULL REFERENCES job(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    result TEXT,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (job_id, item_id)
+);
+
 CREATE VIEW IF NOT EXISTS v_evidence_overview AS
 SELECT
     e.task_id,
@@ -550,6 +559,61 @@ class Coordinator:
                 self._event(claimed, "claimed", worker)
                 return claimed
             return None
+
+    def _active_item_owner(self, job_id, token, now):
+        return self.db.execute(
+            "SELECT 1 FROM job WHERE id=? AND token=? AND state='running' AND lease_until>?",
+            (job_id, token, now),
+        ).fetchone() is not None
+
+    def seed_task_items(self, job_id, token, items):
+        """Persist the item plan before advancing the parent phase."""
+        with self._transaction():
+            now = time.time()
+            if not self._active_item_owner(job_id, token, now):
+                return False
+            self.db.executemany(
+                """INSERT INTO task_item (job_id, item_id, payload, updated_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(job_id, item_id) DO NOTHING""",
+                ((job_id, item_id, _json(payload), now) for item_id, payload in items),
+            )
+        return True
+
+    def finish_task_item(self, job_id, token, item_id, result):
+        """Only the current parent lease may commit a result, once per item."""
+        with self._transaction():
+            now = time.time()
+            if not self._active_item_owner(job_id, token, now):
+                return False
+            return self.db.execute(
+                """UPDATE task_item SET result=?, updated_at=?
+                   WHERE job_id=? AND item_id=? AND result IS NULL""",
+                (_json(result), now, job_id, item_id),
+            ).rowcount == 1
+
+    def task_items(self, job_id, *, pending_only=False):
+        """Yield items in bounded pages without keeping a SQLite cursor across work."""
+        after = ""
+        pending = " AND result IS NULL" if pending_only else ""
+        while True:
+            rows = self.db.execute(
+                "SELECT item_id, payload, result FROM task_item WHERE job_id=? AND item_id>?"
+                + pending + " ORDER BY item_id LIMIT 32",
+                (job_id, after),
+            ).fetchall()
+            if not rows:
+                return
+            for row in rows:
+                yield (row["item_id"], json.loads(row["payload"]),
+                       json.loads(row["result"]) if row["result"] is not None else None)
+            after = rows[-1]["item_id"]
+
+    def task_item_progress(self, job_id):
+        """Return persisted work counts for status displays."""
+        row = self.db.execute(
+            "SELECT count(*), count(result) FROM task_item WHERE job_id=?", (job_id,),
+        ).fetchone()
+        return {"total": row[0], "completed": row[1], "pending": row[0] - row[1]}
 
     def renew(self, job_id: str, token: str, lease: float = 300) -> bool:
         if isinstance(lease, bool) or not isinstance(lease, (int, float)) or lease <= 0:

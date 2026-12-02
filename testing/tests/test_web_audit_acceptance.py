@@ -527,6 +527,69 @@ class CatalogueAcceptanceTests(TestCase):
             self.assertEqual(len(result["criteria"][1]["review_details"]["findings"]), 2)
 
 
+    def test_translation_reuses_finished_item_after_worker_restart(self):
+        base = "https://fixture.invalid/"
+        urls = [base + "cs", base + "en"]
+        links = "".join(f'<link rel="alternate" hreflang="{lang}" href="{url}">'
+                        for lang, url in zip(("cs", "en"), urls))
+        pages = {url: {"html": (f'<html lang="{lang}"><head>{links}<title>Title</title>'
+                               f'</head><main>Body</main></html>').encode()}
+                 for lang, url in zip(("cs", "en"), urls)}
+        scope = {"site_id": "translations", "environment": "test", "run_id": "restart",
+                 "allowed_hosts": ["fixture.invalid"], "primary_url": urls[0]}
+        route = {"provider": "local", "model": "fixture", "max_tokens": 70}
+        profile = {"llm_routing": {"defaults": route}, "scenarios": {
+            "UX-LANG-02": {"applicable": {"C1": eq(True), "C2": {
+                "operator": "content", "expected": "Same meaning",
+            }}},
+        }}
+        with TemporaryDirectory() as root:
+            database = os.path.join(root, "hot.db")
+            with patch.dict(os.environ, {"CODEX_WEB_AUDIT_ARTIFACTS": root}), patch(
+                "core.web_audit.worker.collect", side_effect=lambda _scope, url, *_args: pages[url]
+            ), patch("core.web_audit.content_review.local_generator") as provider:
+                success = json.dumps({"status": "PASS", "reason": "Fixture verdict"})
+                calls = []
+
+                def interrupted(prompt):
+                    calls.append(prompt)
+                    if len(calls) == 2:
+                        raise InterruptedError("worker stopped")
+                    return success
+
+                provider.return_value = interrupted
+                with Coordinator(database) as queue:
+                    enqueue_map(queue, "map", scope, [{"url": url, "source": "fixture", "status": 200}
+                                                        for url in urls], coverage={"observed": 2})
+                    self.assertTrue(handle(queue, queue.claim("fixture")))
+                    plan = enqueue_profile(queue, scope, profile, map_job_id="map")
+                    identity = plan["jobs"]["UX-LANG-02"]
+                    for _ in range(2):
+                        self.assertTrue(handle(queue, queue.claim("fixture")))
+                    first = queue.claim("first-worker")
+                    with self.assertRaises(InterruptedError):
+                        handle(queue, first)
+                    live = catalogue_results(queue, plan["jobs"])["UX-LANG-02"]
+                    self.assertEqual(live["state"], "running")
+                    self.assertEqual(live["items"], {"total": 2, "completed": 1, "pending": 1})
+
+                with Coordinator(database) as queue:
+                    queue.db.execute("UPDATE job SET lease_until=0 WHERE id=?", (identity,))
+                    self.assertTrue(queue.recover(identity, first["token"],
+                                                               stopped=True, safe_to_retry=True))
+                    queue.db.execute("UPDATE job SET ready_at=0 WHERE id=?", (identity,))
+                    resumed = queue.claim("replacement-worker")
+                    pending, *_ = next(queue.task_items(identity, pending_only=True))
+                    self.assertFalse(queue.finish_task_item(identity, first["token"], pending, {"status": "PASS"}))
+                    provider.return_value = lambda prompt: calls.append(prompt) or success
+                    self.assertTrue(handle(queue, resumed))
+                    self.assertEqual(calls, [calls[0], calls[1], calls[1]])
+                    result = catalogue_results(queue, plan["jobs"])["UX-LANG-02"]
+                    self.assertEqual(result["verdict"], "SPLNĚNO")
+                    self.assertEqual(result["result"]["language_comparison"]["items"],
+                                     {"total": 2, "completed": 2, "pending": 0})
+
+
     def test_mapped_measurement_reports_failure_on_second_content_url(self):
         base = "https://fixture.invalid/"
         pages = {
