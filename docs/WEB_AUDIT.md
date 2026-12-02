@@ -348,3 +348,23 @@ testech `language.dry_run: true` a při volání `enqueue_profile` předej
 Suchý průchod nevolá Ollamu ani web. Ukáže počet plánovaných porovnání,
 dobu programové přípravy a orientační odhad podle `requests_per_hour`
 (výchozí 470).
+
+## Závěrečný report vybrané sady
+
+Jednotlivé výsledky a verdikty jsou ve frontě dostupné po dokončení
+každého scénáře. Pokud projekt potřebuje společný strojový výstup,
+nastaví v profilu `finalize_report: true`. `enqueue_profile` vrátí
+`report_job_id` Koordinátorovy úlohy ve fázi `finalize`. Tato úloha čeká
+na terminální stav všech vybraných scénářů. Report zahrne i neúspěšné,
+neověřené a blokované scénáře. Jiné zakázky ji neblokují.
+
+Úloha zapíše `report.json` atomicky pod kořen artefaktů. Po úspěchu
+eviduje `report_saved`, relativní cestu a SHA-256. Verdikt úlohy vypovídá
+o zápisu souboru. Při chybě zápisu eviduje `report_write_failed` a vrátí
+`NEOVĚŘENO`. Projekt může přidat oznámení jako další úlohu se závislostí
+vyžadující `SPLNĚNO` od úlohy zápisu. Odesílání není součástí tohoto kroku.
+
+Pro slovní souhrn předej Syntetizátorovi uložené ověřené výstupy s odkazy
+na jejich důkazy. Pro zapojení použij `reporting.synthesize_saved_report`
+s generátorem projektu. Blokace a neověřené položky předej jako mezery. Výstup
+Syntetizátoru ukládej zvlášť. Strojový report vzniká bez modelu.

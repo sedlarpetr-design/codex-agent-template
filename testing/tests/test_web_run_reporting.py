@@ -1,0 +1,64 @@
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from core.coordinator import Coordinator
+from core.web_audit.profile import enqueue_profile
+from core.web_audit.reporting import synthesize_saved_report
+from core.web_audit.workflow import catalogue_results, handle_job
+
+
+class WebRunReportingTests(TestCase):
+    def _plan(self, queue):
+        settings = {"applicable": {"C1": {"operator": "eq", "expected": True}}}
+        return enqueue_profile(queue, {"run_id": "test-run"}, {"finalize_report": True, "scenarios": {
+            "SEO-TECH-06": {**settings, "observations": {
+                "C1": {"complete": True, "actual": False, "evidence": ["fixture"]},
+            }},
+            "WEB-MEASURE-01": {"applicable": {key: settings["applicable"]["C1"] for key in ("C1", "C2")}},
+        }})
+
+    def test_scenario_is_available_before_report_and_failed_scenarios_are_included(self):
+        with TemporaryDirectory() as root, Coordinator() as queue:
+            plan = self._plan(queue)
+            for identity in plan["jobs"].values():
+                job = queue.claim("fixture")
+                self.assertEqual(job["id"], identity)
+                self.assertTrue(handle_job(queue, job, artifact_root=root, collect=None))
+                self.assertEqual(queue.get_job(plan["report_job_id"])["state"], "pending")
+                self.assertEqual(catalogue_results(queue, plan["jobs"])["SEO-TECH-06"]["verdict"], "NESPLNĚNO")
+            report_job = queue.claim("fixture")
+            self.assertEqual(report_job["id"], plan["report_job_id"])
+            self.assertTrue(handle_job(queue, report_job, artifact_root=root, collect=None))
+            result = json.loads(queue.get_job(report_job["id"])["artifact"])
+            data = (Path(root) / result["path"]).read_bytes()
+            self.assertEqual(sha256(data).hexdigest(), result["sha256"])
+            self.assertEqual({key: test["verdict"] for key, test in json.loads(data)["tests"].items()},
+                             {"SEO-TECH-06": "NESPLNĚNO", "WEB-MEASURE-01": "NEOVĚŘENO"})
+
+            def generate(approved, gaps, _feedback):
+                self.assertEqual(approved, [])
+                self.assertEqual(gaps, ["SEO-TECH-06: NESPLNĚNO", "WEB-MEASURE-01: NEOVĚŘENO"])
+                return {"deliverable": {"content": "Report obsahuje dvě ověřovací mezery."},
+                        "claims": [], "conflicts": [], "gaps": gaps}
+
+            synthesize_saved_report(queue, report_job["id"], root, generate)
+            (Path(root) / result["path"]).write_text("{}")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                synthesize_saved_report(queue, report_job["id"], root, generate)
+
+    def test_report_write_error_blocks_success_dependent_notification(self):
+        with TemporaryDirectory() as root, Coordinator() as queue:
+            plan = self._plan(queue)
+            queue.enqueue(id="notification", task="notification", phase="finalize", role="koordinator",
+                          resource="verify_cpu", payload={}, depends_on=[(plan["report_job_id"], True)])
+            (Path(root) / "reports").touch()
+            for _ in range(3):
+                job = queue.claim("fixture")
+                self.assertTrue(handle_job(queue, job, artifact_root=root, collect=None))
+            result = queue.get_job(plan["report_job_id"])
+            self.assertEqual(result["verdict"], "NEOVĚŘENO")
+            self.assertEqual(json.loads(result["artifact"])["status"], "report_write_failed")
+            self.assertIsNone(queue.claim("fixture"))

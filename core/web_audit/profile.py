@@ -4,6 +4,7 @@ from core.llm_routing import resolve_model_route
 
 from .capture import scoped_url
 from .language_checks import CHECKS
+from .reporting import enqueue_report
 from .scenarios import load_catalog
 from .workflow import SNAPSHOT_MEASUREMENTS, _completed_artifact, _validate_catalogue, enqueue_capture, enqueue_catalogue, enqueue_interaction, read_snapshot
 
@@ -11,6 +12,9 @@ from .workflow import SNAPSHOT_MEASUREMENTS, _completed_artifact, _validate_cata
 def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=None):
     """Construct one shared capture and bind the observations for selected tests."""
     content_route = resolve_model_route(profile, "verifier_content")
+    finalize_report = profile.get("finalize_report", False)
+    if type(finalize_report) is not bool:
+        raise ValueError("finalize_report must be a boolean")
     selections = profile.get("scenarios")
     _validate_catalogue(selections, capture_available=True)
     catalogue = load_catalog()
@@ -105,4 +109,7 @@ def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=N
     for identity, action in actions.items():
         prepared[identity]["interaction_id"] = enqueue_interaction(queue, action, capture_id=capture_id)
     jobs = enqueue_catalogue(queue, scope["run_id"], prepared, capture_id=capture_id, content_route=content_route)
-    return {"capture_id": capture_id, "jobs": jobs}
+    plan = {"capture_id": capture_id, "jobs": jobs}
+    if finalize_report:
+        plan["report_job_id"] = enqueue_report(queue, scope["run_id"], jobs)
+    return plan
