@@ -50,7 +50,8 @@ def collect(_scope, url, _profile, kinds):
 class SplitLanguageTests(TestCase):
     def test_batch_isolation_priority_resume_and_preview(self):
         with TemporaryDirectory() as root, Coordinator() as queue:
-            queue.configure(2, resources={"llm": 1, "verify_cpu": 1})
+            queue.configure(3, resources={"browser": 1, "llm": 1, "verify_cpu": 1},
+                            roles={"overovatel": 2}, reserve_verify_cpu=True)
             queue.enqueue(id="older-cpu", task="other", phase="verify_cpu", role="overovatel",
                           resource="verify_cpu", priority=50, payload={})
             plan = enqueue_profile(queue, SCOPE, profile())
@@ -75,6 +76,13 @@ class SplitLanguageTests(TestCase):
             self.assertEqual(language["phase"], "verify_content")
             cpu = queue.claim("cpu")
             self.assertEqual(cpu["id"], plan["jobs"]["UX-LANG-02E"])
+            queue.enqueue(id="other-browser", task="other-browser", role="tester_webu",
+                          resource="browser", phase="specialist", payload={})
+            browser = queue.claim("browser")
+            self.assertEqual(browser["id"], "other-browser")
+            self.assertEqual({language["resource"], cpu["resource"], browser["resource"]},
+                             {"llm", "verify_cpu", "browser"})
+            self.assertTrue(queue.finish(browser["id"], browser["token"], {}, verdict="SPLNĚNO"))
             run(cpu, True)
             run(language)
             self.assertEqual(queue.get_job(language["id"])["state"], "pending")

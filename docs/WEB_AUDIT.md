@@ -139,6 +139,36 @@ NEOVĚŘENO a uveď konkrétní důvod. Nezávislé připravené kontroly mohou
 pokračovat. Běh eviduje použitý profil, map_ref, je-li potřeba, a seznam
 plánovaných i ověřených URL.
 
+### Souběh fronty při povýšení
+
+Při povýšení implementace Web Testera použij jako výchozí profil společné
+fronty následující hodnoty. Ulož je v konfiguraci projektu, kterou předává
+svému koordinátoru. Při změně zachovej ostatní schválené limity a nastavení obnovy.
+
+```yaml
+parallelism: 3
+resources:
+  browser: 1
+  verify_cpu: 1
+  llm: 1
+roles:
+  overovatel: 2
+reserve_verify_cpu: true
+```
+
+Hodnoty platí pro celou frontu. Jeden prohlížečový test může běžet s jedním
+programovým a jedním obsahovým ověřením jiných úloh. Python a Ollama jsou
+dvě fáze stejné role `overovatel`, proto potřebují dva sloty role. Na jedné
+úloze fáze dál navazují postupně. Rezervace CPU podrží prostor pro rychlá
+programová ověření. Priorita scénáře řadí připravenou práci v rámci dostupných
+slotů a nastavuje se zvlášť.
+
+V projektovém PR k povýšení dolož, jakou konfiguraci koordinátor skutečně
+načetl, a ověř místní zkouškou, že přidělí současně tři různé úlohy se zdroji
+`browser`, `verify_cpu` a `llm`. Použij řízenou náhradu modelu. Odchylku
+kvůli kapacitě hostitele zapiš a ověř v témže PR. Tato změna nastavení patří
+do postupu povýšení projektu, který používá Web Tester.
+
 ## Místní přejímka sady
 
 Připrav projektový slovník scénářů pomocí `core.web_audit.profile.enqueue_profile`.
