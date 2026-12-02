@@ -10,6 +10,7 @@ import sqlite3
 from .capture import collect_snapshot, plan, read_blob, scoped_url, snapshot_ref
 from .catalogue_evidence import read_observations, validate_bindings
 from .language_checks import CHECKS, handle_language_check, validate_settings
+from .reporting import write_report
 from .scenarios import evaluate, load_catalog, load_inventory
 
 
@@ -459,6 +460,8 @@ def enqueue_block(queue, identity, block_id, *, capture_id, observation):
 
 def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None, interact=None, model=None):
     payload = json.loads(job["payload"])
+    if payload["kind"] == "web_report":
+        return write_report(queue, job, payload, artifact_root, catalogue_results)
     if payload["kind"] == "WEB-MAP-00":
         result = build_map(payload["scope"], payload["inventory"], coverage=payload["coverage"],
                            previous=payload["previous"], artifacts=payload["artifacts"])
