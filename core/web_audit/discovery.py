@@ -4,6 +4,7 @@ from collections import deque
 from datetime import datetime, timezone
 import json
 from urllib.parse import urldefrag, urljoin
+from xml.etree import ElementTree
 
 from bs4 import BeautifulSoup
 
@@ -31,18 +32,30 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50):
         add(scoped_url(seed, scope), "seed")
     if len(sitemaps) > 10:
         raise ValueError("Supply at most ten sitemap URLs")
-    for url in sitemaps:
-        scoped_url(url, scope)
+    sitemap_queue = deque(sitemaps)
+    visited_sitemaps = []
+    while sitemap_queue and len(visited_sitemaps) < 10:
+        url = sitemap_queue.popleft()
+        if url in visited_sitemaps:
+            continue
         try:
+            scoped_url(url, scope)
+            visited_sitemaps.append(url)
             data = fetch(scope, url, ("http", "file"))
             metadata = json.loads(data["http"])
-            verdict, links = evaluate_sitemap_xml(metadata["status"], data.get("file", b""))
+            raw = data.get("file", b"")
+            verdict, links = evaluate_sitemap_xml(metadata["status"], raw)
+            if verdict != "PASS":
+                unavailable.append(url)
+                continue
         except (KeyError, ValueError, OSError):
-            verdict, links = "FAIL", []
-        if verdict != "PASS":
             unavailable.append(url)
-        for target in links:
-            add(target, url)
+            continue
+        if ElementTree.fromstring(raw).tag.rsplit("}", 1)[-1] == "sitemapindex":
+            sitemap_queue.extend(links[:10])
+        else:
+            for target in links:
+                add(target, url)
 
     cap_at = datetime.now(timezone.utc).isoformat()
     while pending:
@@ -70,10 +83,19 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50):
                 links.append(target)
                 add(target, url)
             row["links"] = sorted(set(links))
-            row["hreflang"] = {
-                link["hreflang"]: urljoin(final, link["href"])
-                for link in page.find_all("link", href=True, hreflang=True)
-            }
+            row["html_lang"] = page.html.get("lang", "").strip() if page.html else ""
+            row["observed_features"] = [
+                feature for feature, selector in (
+                    ("form", "form"), ("search", 'input[type="search"],[role="search"]'),
+                    ("headings", "h1,h2,h3,h4,h5,h6"), ("main_content", "main,[role=main]"),
+                ) if page.select_one(selector) is not None
+            ]
+            row["alternates"] = []
+            for link in page.select('link[rel~="alternate"][hreflang][href]'):
+                target = urldefrag(urljoin(final, link["href"]))[0]
+                row["alternates"].append({"language": link["hreflang"].strip(), "url": target})
+                add(target, url)
+            row["hreflang"] = {link["language"]: link["url"] for link in row["alternates"]}
             artifacts.append({
                 "url": url, "kind": "html", "profile": "default", "sha256": put_blob(root, raw),
                 "site_id": scope["site_id"], "environment": scope["environment"], "run_id": scope["run_id"],
@@ -85,4 +107,4 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50):
     return {"inventory": rows, "artifacts": artifacts,
             "coverage": {"observed": len(rows), "page_limit": max_pages,
                          "limit_reached": len(seen) == max_pages, "unavailable": unavailable,
-                         "sitemaps": list(sitemaps)}}
+                         "sitemaps": visited_sitemaps, "sitemap_limit_reached": bool(sitemap_queue)}}

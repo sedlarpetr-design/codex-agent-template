@@ -27,16 +27,27 @@ def validate_settings(selected):
         raise ValueError("Select 02A alongside the split checks, without legacy UX-LANG-02")
     pairing = selected["UX-LANG-02A"].get("language")
     pairs = pairing.get("pairs") if isinstance(pairing, dict) else None
-    if not isinstance(pairs, list) or not pairs:
-        raise ValueError("02A requires an explicit matrix of URL pairs")
+    if not isinstance(pairs, list) or (not pairs and pairing.get("mapping_unavailable") is not True):
+        raise ValueError("02A requires a matrix of URL pairs")
     keys = set()
     for pair in pairs:
         if not isinstance(pair, dict) or any(
             not isinstance(pair.get(field), str) or not pair[field].strip()
-            for field in ("url", "target_url", "source_language", "target_language")
+            for field in ("url", "source_language", "target_language")
         ):
-            raise ValueError("Each pair requires both URLs and language tags")
-        key = (pair["url"], pair["target_url"], pair["source_language"], pair["target_language"])
+            raise ValueError("Each pair requires a source URL and language tags")
+        target = pair.get("target_url")
+        if not (isinstance(target, str) and target.strip()) and not (
+            target is None and pair.get("mapping_issue") in {
+                "missing_target", "ambiguous_target", "target_outside_scope",
+            }
+        ):
+            raise ValueError("Each pair requires a target URL or an observed mapping issue")
+        for field in ("source_required_locale", "target_required_locale", "target_hreflang"):
+            if field in pair and (not isinstance(pair[field], str) or not pair[field].strip()):
+                raise ValueError(f"{field} requires a nonempty language tag")
+        key = (pair["url"], pair["target_url"], pair["source_language"], pair["target_language"],
+               pair.get("target_hreflang"))
         if key in keys or pair["url"] == pair["target_url"] or pair["source_language"].lower() == pair["target_language"].lower():
             raise ValueError("Duplicate or invalid language pair")
         keys.add(key)
@@ -90,6 +101,10 @@ def _document(root, index, url, kind):
 
 def _pair(root, index, pair):
     first, first_ref = _document(root, index, pair["url"], "html")
+    if pair.get("mapping_issue") and pair["target_url"] is None:
+        if first_ref is None:
+            return _result(UNKNOWN, "Chybí HTML zdrojové jazykové verze"), []
+        return _result(FAIL, pair["mapping_issue"], observed=pair.get("observed_targets", [])), [first_ref]
     second, second_ref = _document(root, index, pair["target_url"], "html")
     http, http_ref = _document(root, index, pair["target_url"], "http")
     refs = [ref for ref in (first_ref, second_ref, http_ref) if ref]
@@ -98,15 +113,33 @@ def _pair(root, index, pair):
     if (not isinstance(http, dict) or type(http.get("status")) is not int
             or not 200 <= http["status"] < 300 or first is None or second is None):
         return _result(UNKNOWN, "Chybí úspěšná odpověď nebo průkazné HTML"), refs
-    for page, field in ((first, "source_language"), (second, "target_language")):
-        actual = page.html.get("lang", "").lower() if page.html else ""
-        if actual != pair[field].lower():
+    if http.get("final_url", pair["target_url"]) != pair["target_url"]:
+        return _result(FAIL, "Cílová URL přesměrovává jinam", observed=http["final_url"]), refs
+    for page, side in ((first, "source"), (second, "target")):
+        expected = pair[f"{side}_language"].strip().casefold()
+        actual = page.html.get("lang", "").strip().casefold() if page.html else ""
+        if actual.split("-", 1)[0] != expected.split("-", 1)[0]:
             return _result(FAIL, "Deklarovaný jazyk neodpovídá profilu", observed=actual), refs
-    targets = {urljoin(pair["url"], link["href"]).split("#", 1)[0]
-               for link in first.select('link[rel~="alternate"][hreflang][href]')
-               if link["hreflang"].lower() == pair["target_language"].lower()}
+        required = pair.get(f"{side}_required_locale")
+        if required and actual != required.strip().casefold():
+            return _result(FAIL, "Deklarovaná varianta neodpovídá profilu", observed=actual), refs
+    tag = pair.get("target_hreflang", pair["target_language"]).strip().casefold()
+    alternate = [(link["hreflang"].strip().casefold(), urljoin(pair["url"], link["href"]).split("#", 1)[0])
+                 for link in first.select('link[rel~="alternate"][hreflang][href]')]
+    targets = {url for language, url in alternate if language == tag}
+    if not targets and "target_hreflang" not in pair and "-" not in tag:
+        targets = {url for language, url in alternate if language.split("-", 1)[0] == tag}
     if targets != {pair["target_url"]} and (targets or not pair.get("allow_missing_hreflang", False)):
         return _result(FAIL, "Hreflang neodpovídá cílové URL", observed=sorted(targets)), refs
+    if pair.get("verify_reciprocal"):
+        source_tag = pair["source_language"].strip().casefold().split("-", 1)[0]
+        backlink_urls = {
+            urljoin(pair["target_url"], link["href"]).split("#", 1)[0]
+            for link in second.select('link[rel~="alternate"][hreflang][href]')
+            if link["hreflang"].strip().casefold().split("-", 1)[0] == source_tag
+        }
+        if backlink_urls and pair["url"] not in backlink_urls:
+            return _result(FAIL, "Zpětná jazyková vazba vede na jinou stránku", observed=sorted(backlink_urls)), refs
     return _result(PASS, "Jazykový pár odpovídá profilu"), refs
 
 
@@ -148,7 +181,8 @@ def _plan(identity, settings, first, second):
             "B": {"title": {"selector": "title"}, "description": {
                 "selector": 'meta[name="description" i]', "attribute": "content",
             }},
-            "C": {"h1": {"selector": "main h1"}},
+            "C": {f"h{level}": {"selector": f"main h{level}", "required": level == 1}
+                  for level in range(1, 7)},
         }.get(suffix, {})
     if not fields:
         return _result(UNKNOWN, "Projekt neurčil pole pro tento pár"), []
@@ -160,8 +194,8 @@ def _plan(identity, settings, first, second):
         a = _values(first, selector, spec.get("attribute"), omit_headings=suffix in "EF")
         b = _values(second, other_selector, spec.get("attribute"), omit_headings=suffix in "EF")
         if not any(a) or not any(b):
-            if spec.get("required", True):
-                return _result(FAIL, f"Chybí povinné pole {key}"), []
+            if spec.get("required", True) or (suffix == "C" and any(a) != any(b)):
+                return _result(FAIL, f"Chybí odpovídající pole {key}"), []
             continue
         try:
             observed[key] = {"source": _normalized(a, spec, "source"),
@@ -253,6 +287,10 @@ def _report(queue, job_id, identity, manifest, root, metrics):
     report = {"scenario_id": identity, "snapshot_ref": manifest["snapshot_ref"], "counts": dict(counts), "programmatic_counts": dict(programmatic),
               "items": queue.task_item_progress(job_id), "report_ref": f"artifact://sha256/{checksum.hexdigest()}", "retry_class": "none",
               **metrics}
+    if manifest["scope"].get("setup_ref"):
+        report["setup_ref"] = manifest["scope"]["setup_ref"]
+    if not counts:
+        report["reason"] = "Chybí použitelná jazyková mapa"
     report["verdict"] = FAIL if counts[FAIL] else UNKNOWN if counts[UNKNOWN] or counts["pending"] or not counts[PASS] else PASS
     return report
 

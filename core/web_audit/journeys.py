@@ -225,11 +225,24 @@ def language_switch(descriptor, scope, root):
     expected_lang = settings["target_lang"].casefold().split("-", 1)[0]
     profile = descriptor["profile"]
     options = scope.get("browser_profiles", {}).get(profile, {})
+    locale = settings.get("auto_locale")
+    capture_url = descriptor["url"]
+    redirect_evidence = []
+    if locale is not None:
+        import re
+        from .transport import http_collect
+
+        if not isinstance(locale, str) or not re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", locale):
+            raise ValueError("An automatic language journey requires an explicit locale")
+        response = http_collect(scope, capture_url, ("http",), locale=locale)["http"]
+        capture_url = scoped_url(json.loads(response)["final_url"], scope)
+        redirect_evidence.append("artifact://sha256/" + put_blob(root, response))
 
     def observe(page, context):
         before = {"url": page.url, "lang": page.locator("html").get_attribute("lang")}
         try:
-            page.locator(settings["switch_selector"]).click(timeout=3000)
+            if locale is None:
+                page.locator(settings["switch_selector"]).click(timeout=3000)
             page.wait_for_url(expected_url, wait_until="domcontentloaded", timeout=3500)
         except TimeoutError:
             pass
@@ -237,20 +250,20 @@ def language_switch(descriptor, scope, root):
             "url": page.url, "lang": page.locator("html").get_attribute("lang"),
             "identity": page.locator(settings["identity_selector"]).first.is_visible(),
         }
-        direction = before["url"] != after["url"] and after["url"] == expected_url
+        direction = after["url"] == expected_url and (locale is not None or before["url"] != after["url"])
         equivalent = direction and (after["lang"] or "").casefold().split("-", 1)[0] == expected_lang and after["identity"]
         return {"journey": json.dumps({"before": before, "after": after,
-                                      "direction": direction, "equivalent": equivalent}).encode(),
+                                      "locale": locale, "direction": direction, "equivalent": equivalent}).encode(),
                 "screenshot": page.screenshot()}
 
     result, evidence = _record(browser_collect(
-        scope, descriptor["url"], (), engine=options.get("engine", "chromium"),
-        viewport=options.get("viewport"), timeout=25, observe=observe,
+        scope, capture_url, (), engine=options.get("engine", "chromium"),
+        viewport=options.get("viewport"), timeout=25, observe=observe, locale=locale,
     ), root)
     if result is None:
         return {}
     return {
-        criterion: {"complete": True, "actual": result[field], "evidence": evidence}
+        criterion: {"complete": True, "actual": result[field], "evidence": evidence + redirect_evidence}
         for criterion, field in (("C1", "direction"), ("C2", "equivalent"))
     }
 

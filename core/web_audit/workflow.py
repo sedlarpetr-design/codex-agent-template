@@ -6,11 +6,13 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+from time import time
 
 from .capture import collect_snapshot, plan, read_blob, scoped_url, snapshot_ref
 from .catalogue_evidence import read_observations, validate_bindings
 from .language_checks import CHECKS, handle_language_check, validate_settings
-from .reporting import write_report
+from .preflight import scenario_evidence
+from .reporting import notify_run, write_report
 from .scenarios import evaluate, load_catalog, load_inventory
 
 
@@ -58,7 +60,7 @@ def enqueue_map(queue, identity, scope, inventory, *, coverage, previous=None, a
     )
 
 
-def enqueue_capture(queue, scope, requests, *, map_job_id=None, prior_capture_ids=()):
+def enqueue_capture(queue, scope, requests, *, map_job_id=None, prior_capture_ids=(), start_id=None, setup_id=None):
     merged = plan(requests, scope)
     required_scope = ("site_id", "environment", "run_id")
     if any(not isinstance(scope.get(key), str) or not scope[key] for key in required_scope):
@@ -87,7 +89,7 @@ def enqueue_capture(queue, scope, requests, *, map_job_id=None, prior_capture_id
                           for item in merged
                       ) else "cpu",
                       phase="specialist", payload=payload, domain="web_tester", entity_key=identity,
-                      depends_on=[(map_job_id, True)] if map_job_id else ())
+                      depends_on=[(ref, ref != start_id) for ref in (map_job_id, start_id, setup_id) if ref])
     except sqlite3.IntegrityError:
         existing = queue.get_job(identity)
         if not existing:
@@ -104,7 +106,7 @@ def _check_test_submission(context):
         raise ValueError("Test submission requires an isolated recipient and correlation identity")
 
 
-def enqueue_interaction(queue, descriptor, *, capture_id=None):
+def enqueue_interaction(queue, descriptor, *, capture_id=None, start_id=None, setup_id=None):
     required = ("environment", "run_id", "profile", "action", "expected")
     if any(key not in descriptor for key in required):
         raise ValueError("Interaction descriptor is missing its provenance")
@@ -115,7 +117,7 @@ def enqueue_interaction(queue, descriptor, *, capture_id=None):
     try:
         queue.enqueue(id=identity, task=identity, role="web_capture", resource="browser",
                       phase="specialist", domain="web_tester", payload=payload,
-                      max_attempts=1, depends_on=[(capture_id, True)] if capture_id else ())
+                      max_attempts=1, depends_on=[(ref, ref != start_id) for ref in (capture_id, start_id, setup_id) if ref])
     except sqlite3.IntegrityError:
         existing = queue.get_job(identity)
         if not existing or json.loads(existing["payload"]) != payload:
@@ -124,26 +126,34 @@ def enqueue_interaction(queue, descriptor, *, capture_id=None):
 
 
 def enqueue_scenario(queue, identity, scenario_id, applicable, observations, *, capture_id=None,
-                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None, content_route=None, evidence_bindings=None, language=None, pairing_job=None, data_job=None):
+                     variant=None, profile_context=None, priority=50, interaction_id=None, measurements=None, content_route=None, evidence_bindings=None, language=None, pairing_job=None, data_job=None, setup_ref=None, start_id=None, setup_id=None, preflight_not_applicable=False):
     definition = load_catalog()[scenario_id]
     if variant and variant not in definition.get("variants", ()):
         raise ValueError("Unknown scenario variant")
-    if (definition.get("capture") or measurements) and not capture_id:
+    if (definition.get("capture") or measurements) and not capture_id and not preflight_not_applicable:
         raise ValueError("Scenario requires a capture dependency")
-    if scenario_id == "WEB-FORM-03":
+    if scenario_id == "WEB-FORM-03" and not preflight_not_applicable:
         _check_test_submission(profile_context or {})
-    return queue.enqueue(
-        id=identity, task=identity, role="overovatel", resource="verify_cpu", phase="verify_cpu",
-        priority=priority, domain="web_tester",
-        depends_on=[(ref, True) for ref in dict.fromkeys((capture_id, interaction_id)) if ref]
-                   + [(ref, False) for ref in (pairing_job, data_job) if ref],
-        payload={"kind": "web_scenario", "scenario_id": scenario_id, "applicable": applicable,
-                 "observations": observations, "capture_id": capture_id, "variant": variant,
-                 "interaction_id": interaction_id, "measurements": measurements or {},
-                 "evidence_bindings": evidence_bindings or {},
-                 "language": language or {}, "pairing_job": pairing_job, "data_job": data_job,
-                 "content_route": content_route or {"provider": "none"}},
-    )
+    payload = {"kind": "web_scenario", "scenario_id": scenario_id, "applicable": applicable,
+               "observations": observations, "capture_id": capture_id, "variant": variant,
+               "interaction_id": interaction_id, "measurements": measurements or {},
+               "evidence_bindings": evidence_bindings or {},
+               "language": language or {}, "pairing_job": pairing_job, "data_job": data_job,
+               "content_route": content_route or {"provider": "none"},
+               **({"setup_ref": setup_ref, "preflight_not_applicable": preflight_not_applicable}
+                  if setup_ref else {})}
+    dependencies = [(ref, True) for ref in dict.fromkeys((capture_id, interaction_id, setup_id)) if ref]
+    dependencies.extend((ref, False) for ref in (pairing_job, data_job, start_id) if ref)
+    try:
+        return queue.enqueue(
+            id=identity, task=identity, role="overovatel", resource="verify_cpu", phase="verify_cpu",
+            priority=priority, domain="web_tester", depends_on=dependencies, payload=payload,
+        )
+    except sqlite3.IntegrityError:
+        existing = queue.get_job(identity)
+        if not setup_id or not existing or json.loads(existing["payload"]) != payload:
+            raise
+        return identity
 
 
 def _validate_catalogue(selections, *, capture_available):
@@ -175,12 +185,15 @@ def _validate_catalogue(selections, *, capture_available):
         validate_bindings(bindings, config["applicable"])
         if bindings.keys() & measurements.keys():
             raise ValueError(f"Evidence and snapshots overlap for {scenario_id}")
-        if (definition.get("capture") or measurements) and not capture_available:
+        if (definition.get("capture") or measurements) and not capture_available and not (
+            config.get("preflight_not_applicable") is True
+        ):
             raise ValueError(f"Capture dependency is required for {scenario_id}")
-        if scenario_id == "WEB-FORM-03":
+        if scenario_id == "WEB-FORM-03" and not config.get("preflight_not_applicable"):
             _check_test_submission(config.get("profile_context") or {})
 
-def enqueue_catalogue(queue, run_id, selections, *, capture_id=None, content_route=None):
+def enqueue_catalogue(queue, run_id, selections, *, capture_id=None, content_route=None,
+                      setup_ref=None, start_id=None, setup_id=None):
     """Enqueue explicit catalogue IDs after validating the entire selection."""
     _validate_catalogue(selections, capture_available=bool(capture_id))
     jobs = {}
@@ -198,6 +211,8 @@ def enqueue_catalogue(queue, run_id, selections, *, capture_id=None, content_rou
             priority=config.get("priority", CHECKS.get(scenario_id, 50)), language=language,
             pairing_job=jobs.get("UX-LANG-02A") if scenario_id in CHECKS else None,
             data_job=jobs.get("UX-LANG-02D") if language.get("requires_data") else None,
+            setup_ref=setup_ref, start_id=start_id, setup_id=setup_id,
+            preflight_not_applicable=bool(setup_ref and config.get("preflight_not_applicable")),
         )
         jobs[scenario_id] = identity
     return jobs
@@ -360,7 +375,7 @@ def snapshot_observations(root, manifest, bindings):
         try:
             if "each_mapped_page" in binding:
                 spec = binding["each_mapped_page"]
-                if not manifest["scope"].get("map_ref") or spec.get("measurement") not in SNAPSHOT_MEASUREMENTS:
+                if not (manifest["scope"].get("map_ref") or manifest["scope"].get("setup_ref")) or spec.get("measurement") not in SNAPSHOT_MEASUREMENTS:
                     continue
                 required = spec.get("content_selector", manifest["scope"].get("content_selector", "main"))
                 profile = spec.get("profile", "default")
@@ -458,8 +473,28 @@ def enqueue_block(queue, identity, block_id, *, capture_id, observation):
     )
 
 
-def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None, interact=None, model=None):
+def keep_lease(queue, job, operation):
+    renew_at = job["lease_until"] - 60
+
+    def perform(*args):
+        nonlocal renew_at
+        if time() >= renew_at:
+            if not queue.renew(job["id"], job["token"]):
+                raise RuntimeError("Web audit worker lost its lease")
+            renew_at = time() + 240
+        return operation(*args)
+
+    return perform
+
+
+def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None, interact=None, model=None, notify=None):
     payload = json.loads(job["payload"])
+    if payload["kind"] == "web_setup":
+        from .profile import run_setup
+
+        return run_setup(queue, job, payload, artifact_root)
+    if payload["kind"] == "web_notification":
+        return notify_run(queue, job, payload, notify)
     if payload["kind"] == "web_report":
         return write_report(queue, job, payload, artifact_root, catalogue_results)
     if payload["kind"] == "WEB-MAP-00":
@@ -474,14 +509,22 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
                 prior.extend(read_snapshot(queue, identity)["artifacts"])
             except ValueError:
                 continue
+        capture = keep_lease(queue, job, collect)
         manifest = collect_snapshot(
             Path(artifact_root), payload["scope"], payload["requirements"],
-            lambda url, profile, kinds: collect(payload["scope"], url, profile, kinds), prior,
+            lambda url, profile, kinds: capture(payload["scope"], url, profile, kinds), prior,
         )
         # A snapshot is visible to dependents only through token-checked SQLite completion.
         return queue.finish(job["id"], job["token"], manifest, verdict="SPLNĚNO")
 
     manifest = read_snapshot(queue, payload["capture_id"]) if payload.get("capture_id") else None
+    if manifest and payload.get("setup_ref") and manifest["scope"].get("setup_ref") != payload["setup_ref"]:
+        raise ValueError("Scenario and capture refer to different setup versions")
+    if payload.get("preflight_not_applicable"):
+        return queue.finish(job["id"], job["token"], {
+            "status": "not_applicable", "retry_class": "none", "setup_ref": payload["setup_ref"],
+            "preflight": scenario_evidence(artifact_root, payload["setup_ref"], payload["scenario_id"], manifest),
+        }, verdict="NEOVĚŘENO")
     if payload.get("scenario_id") in CHECKS:
         return handle_language_check(queue, job, payload, manifest, artifact_root, model)
     if payload["kind"] == "web_interaction":
@@ -502,7 +545,7 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
     elif payload["kind"] == "web_scenario":
         definition = load_catalog()[payload["scenario_id"]]
         if payload["variant"] in definition.get("map_when", ()) and not (
-            manifest and manifest["scope"].get("map_ref")
+            manifest and (manifest["scope"].get("map_ref") or manifest["scope"].get("setup_ref"))
         ):
             raise ValueError("Mapped scenario requires a pinned map in its capture")
         if payload.get("interaction_id"):
@@ -525,7 +568,7 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
         if definition.get("source") == "translation":
             from .translations import language_observations
 
-            if not manifest or not manifest["scope"].get("map_ref"):
+            if not manifest or not (manifest["scope"].get("map_ref") or manifest["scope"].get("setup_ref")):
                 raise ValueError("Translation comparison requires a pinned site map")
             saved_cpu = payload.get("verify_cpu", {})
             if job["phase"] == "verify_content" and saved_cpu.get("translation_checkpoints"):
@@ -571,6 +614,11 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
             reviewed = review(requests)
         result = evaluate(payload["scenario_id"], definition, payload["applicable"],
                           observations, reviewed=reviewed)
+        if payload.get("setup_ref"):
+            result["setup_ref"] = payload["setup_ref"]
+            result["preflight"] = scenario_evidence(
+                artifact_root, payload["setup_ref"], payload["scenario_id"], manifest,
+            )
         for criterion in result["criteria"]:
             coverage = observations.get(criterion["criterion_id"], {}).get("coverage")
             if coverage is not None:

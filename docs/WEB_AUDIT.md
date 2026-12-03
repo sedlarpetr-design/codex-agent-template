@@ -368,3 +368,41 @@ Pro slovní souhrn předej Syntetizátorovi uložené ověřené výstupy s odka
 na jejich důkazy. Pro zapojení použij `reporting.synthesize_saved_report`
 s generátorem projektu. Blokace a neověřené položky předej jako mezery. Výstup
 Syntetizátoru ukládej zvlášť. Strojový report vzniká bez modelu.
+
+## Společná vstupní kontrola běhu
+
+Běžný spouštěč `enqueue_profile` použije vstupní kontrolu, pokud projektový
+profil obsahuje `preflight`. Projekt určí `preflight.website_type`, povolené
+hosty a cesty ve scope, `primary_url` a pro vícejazyčný web
+`content_languages`. Výchozí mapování používá sitemap a interní odkazy.
+Volitelnými parametry jsou `sitemaps`, `max_pages`, `required_locales`
+a `features`. Uváděj pouze ověřené projektové příznaky. Výslovné
+`features.form: false` zaznamená příslušné kontroly jako nepoužitelné.
+Konkrétní rozsah scénáře lze předat v `preflight_urls`.
+
+Zařazení vrátí `setup_job_id` a stabilní ID scénářů. Po dokončení
+úlohy setupu obsahuje její artefakt `setup_ref`, `capture_id` a
+případné ID reportu. Používej stejný adresář artefaktů na straně
+spouštěče i pracovníků (`CODEX_WEB_AUDIT_ARTIFACTS`). Setup ukládá
+pozorovaný číselník, jazykové vazby, konfiguraci rozsahu, dohledané funkce
+a plán důkazů. Obslužný sběr slučuje požadavky podle URL a
+prohlížečového profilu a ukládá dostupné podklady i výpadky.
+
+Pokud projekt předá 02A vlastní jazykovou matici, zůstane jeho mapování
+očekáváním. Jinak setup matici sestaví z deklarací webu a očekávaných
+jazyků. 02A rozlišuje základní jazyk a region a kontroluje deklarované
+cíle i případné rozporné zpětné vazby. Přesnou cílovou adresu u vazby,
+kterou web nedeklaruje, může doložit nezávislé projektové mapování.
+Objednané regionální varianty určuje projekt. Pro automatickou volbu
+jazyka nastav v očekávání příslušné interakce `auto_locale`.
+
+Při `notify: true` koordinátor zařadí oznámení startu před mapování.
+Existující notifier čte nastavení kanálů z prostředí. Přepínač
+`finalize_report` určuje tvorbu reportu. Závěrečné oznámení čeká na
+výsledek zápisu, pokud je report povolený. Interní přejímka používá
+simulovaný notifier.
+
+```powershell
+python -X utf8 -m unittest discover -s testing/tests -p test_web_preflight.py -v
+python -X utf8 -m unittest discover -s testing/tests -q
+```

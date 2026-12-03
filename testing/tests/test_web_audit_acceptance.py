@@ -423,13 +423,17 @@ class CatalogueAcceptanceTests(TestCase):
                 excluded = {"WEB-HTTP-01", "UX-LANG-02"} | (set() if firefox_installed else {"WEB-UX-01"})
                 existing = {key for key, entry in load_catalog().items() if not entry.get("implementation_batch")}
                 self.assertEqual(set(scenarios), existing - excluded)
-                interaction_count = sum("interaction" in config for config in scenarios.values())
                 with patch.dict(os.environ, {"CODEX_WEB_AUDIT_ARTIFACTS": root}):
-                    plan = enqueue_profile(queue, scope, {"scenarios": scenarios})
-                    for _ in range(1 + interaction_count + len(scenarios)):
-                        job = queue.claim("acceptance")
-                        self.assertIsNotNone(job)
+                    plan = enqueue_profile(queue, scope, {
+                        "scenarios": scenarios, "preflight": {"website_type": "fixture", "max_pages": 50},
+                        "finalize_report": True,
+                    })
+                    while job := queue.claim("acceptance"):
                         self.assertTrue(handle(queue, job))
+                setup = queue.get_job(plan["setup_job_id"])
+                self.assertEqual(setup["verdict"], "SPLNĚNO")
+                report_job = queue.get_job(json.loads(setup["artifact"])["report_job_id"])
+                self.assertEqual(report_job["verdict"], "SPLNĚNO")
                 report = catalogue_results(queue, plan["jobs"])
                 for identity in scenarios:
                     with self.subTest(scenario=identity):
