@@ -2,23 +2,71 @@ schema_version: 1
 queue: shared
 scenarios:
   WEB-NAV-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Hlavní navigace a důležité odkazy"
+      evidence: "Průchod navigací a dosažená URL"
+      settings: "Výchozí stránka, cesta a očekávaný cíl"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Hlavní navigace a důležité odkazy"
     source: interaction
     criteria: {C1: destination_reached_by_navigation, C2: correct_destination}
   WEB-UX-03:
+    preflight:
+      url_scope: configured
+      applies_to: "Detail s přímým vstupem a historií"
+      evidence: "Průchod, URL a stavy po návratu či obnovení"
+      settings: "Vstupní URL, detail a očekávané stavy"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Návrat, obnovení a přímé otevření detailu"
     source: interaction
     criteria: {C1: isolated_direct_url, C2: history_and_reload}
   WEB-UX-02:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránka nebo akce s obnovou po výpadku"
+      evidence: "Průchod při zpoždění, chybě a obnově"
+      settings: "Testovací síťový profil, akce a očekávaná obnova"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Pomalá síť a dočasná nedostupnost"
     source: interaction
     criteria: {C1: delay_and_failure_state, C2: recovery}
   UX-WIKI-09:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránky s klávesnicí ovládanými prvky"
+      evidence: "Pořadí fokusu, viditelnost fokusu a průchod"
+      settings: "Trasa, cílový prvek a očekávaný výstup"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Klávesnicový průchod"
     source: interaction
     content_review: [C2]
     criteria: {C1: keyboard_destination, C2: visible_focus, C3: keyboard_exit}
   UX-WIKI-01:
+    preflight:
+      required_features: [search]
+      url_scope: configured
+      applies_to: "Web s hledáním nebo filtry"
+      evidence: "Prohlížečový průchod a výsledky"
+      settings: "Dotazy, filtry, očekávané výsledky a povolené varianty"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
+      conditional_dependencies:
+        "variant=mapped": [WEB-MAP-00]
     title: "Hledání a filtry"
     source: interaction
     variants: [basic, mapped, typo_recovery]
@@ -26,12 +74,32 @@ scenarios:
     criteria: {C1: expected_results, C2: correct_detail, C3: filters_retained, C4: typo_response}
     conditional: {C3: profile_requires_filter_retention, C4: typo_recovery}
   WEB-ASSET-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Důležité soubory ke stažení"
+      evidence: "HTTP a stažený soubor"
+      settings: "URL a očekávaný typ, případně revize a jazyk"
+      capture_kinds: [file, http]
+      evidence_source: capture
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Dostupnost důležitých souborů"
     source: capture
     capture: [http, file]
     criteria: {C1: correct_readable_file, C2: revision_and_language}
     conditional: {C2: profile_requires_revision_or_language}
   SEO-TECH-03:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránka s obsahem nebo odkazy vykreslovanými skriptem"
+      evidence: "Zdrojové HTML a vykreslený DOM"
+      settings: "Rozsah URL, hlavní obsah a očekávané odkazy"
+      capture_kinds: [html, rendered_dom]
+      evidence_source: capture
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
+      conditional_dependencies:
+        "variant=mapped": [WEB-MAP-00]
     title: "Obsah a odkazy po vykreslení"
     source: capture
     capture: [html, rendered_dom]
@@ -39,33 +107,89 @@ scenarios:
     map_when: [mapped]
     criteria: {C1: rendered_main_content, C2: expected_href}
   SEO-MIG-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Web s plánovanými migracemi URL"
+      evidence: "HTTP, HTML, řetězec přesměrování a sitemap"
+      settings: "Mapa starých a cílových URL"
+      capture_kinds: [html, http]
+      evidence_source: capture
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Přesměrování při změně struktury"
     source: capture
     capture: [http, html]
     criteria: {C1: migration_target, C2: redirect_chain, C3: current_links_and_sitemap}
   SEO-CONTENT-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Cílové stránky pro určené dotazy"
+      evidence: "HTML a výřez hlavního obsahu"
+      settings: "Dotaz, záměr a očekávané informace"
+      capture_kinds: [html]
+      evidence_source: capture
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Obsah cílové stránky pro důležitý dotaz"
     source: capture
     capture: [html]
     content_review: [C1, C2]
     criteria: {C1: intent_alignment, C2: required_information}
   WEB-PERF-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránky vybrané pro měření"
+      evidence: "Záznam měření a jeho původ"
+      settings: "URL, prostředí a podle varianty rozpočet či základna"
+      capture_kinds: []
+      evidence_source: measurement
+      profile_fields: [applicable]
+      dependencies: []
     title: "Výkon klíčových stránek"
     source: measurement
     variants: [baseline, regression, budget]
     criteria: {C1: measurement_provenance, C2: performance_budget}
     conditional: {C2: profile_requires_comparison}
   UX-A11Y-03:
+    preflight:
+      url_scope: configured
+      applies_to: "Akce s dynamickou hláškou"
+      evidence: "Průchod, hláška a její programová dostupnost"
+      settings: "Spouštěcí akce a očekávaná hláška"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Přístupné dynamické stavové hlášky"
     source: interaction
     content_review: [C1]
     criteria: {C1: correct_status_message, C2: programmatic_availability}
   UX-A11Y-04:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránky s textem a ovládacími prvky"
+      evidence: "Vykreslený DOM, snímek a naměřený kontrast"
+      settings: "Rozsah prvků, stav a požadovaný práh"
+      capture_kinds: [rendered_dom, screenshot]
+      evidence_source: rendering
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Kontrast textu a ovládacích prvků"
     source: rendering
     capture: [rendered_dom, screenshot]
     criteria: {C1: measured_contrast}
   UX-LANG-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Vícejazyčné stránky s přepínačem"
+      evidence: "Průchod přepnutím a cílová URL"
+      settings: "Výchozí a cílový jazyk, mapování a schválené náhrady"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
+      conditional_dependencies:
+        "variant=mapped": [WEB-MAP-00, WEB-CAPTURE-00]
     title: "Přepnutí jazyka na detailu"
     source: interaction
     variants: [basic, mapped]
@@ -73,29 +197,86 @@ scenarios:
     criteria: {C1: switch_direction, C2: equivalent_target, C3: explained_fallback}
     conditional: {C3: approved_fallback}
   WEB-FORM-01:
+    preflight:
+      required_features: [form]
+      url_scope: configured
+      applies_to: "Web s kontaktním formulářem"
+      evidence: "Průchod k formuláři a případně výsledek validace"
+      settings: "Cíl formuláře, zvolené varianty a oprávnění k validaci"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Dosažení kontaktního formuláře"
     source: interaction
     variants: [basic, multilingual_mobile, validation]
     criteria: {C1: form_target, C2: form_language_and_market, C3: authorized_validation}
     conditional: {C2: multilingual_mobile, C3: authorized_validation}
   WEB-FORM-03:
+    preflight:
+      required_features: [form]
+      url_scope: configured
+      applies_to: "Autorizovaný test doručení formuláře"
+      evidence: "Potvrzení ve webu a záznam přijetí"
+      settings: "Testovací formulář, izolovaný příjemce a korelační ID"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable, profile_context]
+      dependencies: []
     title: "Potvrzení bezpečného testovacího odeslání"
     source: interaction
     requires: [authorized_test_form, isolated_recipient, correlation_id]
     criteria: {C1: submission_confirmation, C2: exactly_one_receipt}
   UX-WIKI-02:
+    preflight:
+      url_scope: configured
+      applies_to: "Produkt s volbou variant"
+      evidence: "Průchod variantami, cena, dostupnost a ovládání"
+      settings: "Výchozí produkt, varianty a očekávané hodnoty"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Produkt a varianty"
     source: interaction
     variants: [basic, sold_out_recovery]
     criteria: {C1: variant_identity, C2: expected_price_and_availability, C3: purchase_control, C4: suitable_replacement}
     conditional: {C4: sold_out_recovery}
   WEB-MAP-00:
+    preflight:
+      url_scope: configured
+      applies_to: "Běhy s mapováním webu"
+      evidence: "Inventář URL, zdroje objevení a pokrytí"
+      settings: "Povolený rozsah a pravidla mapování"
+      capture_kinds: []
+      evidence_source: support
+      profile_fields: []
+      dependencies: []
     title: "Vytvoření a ověření mapy webu"
     kind: support
   WEB-CAPTURE-00:
+    preflight:
+      url_scope: configured
+      applies_to: "Běhy se sdíleným sběrem"
+      evidence: "Manifest snapshotu a příslušné důkazy"
+      settings: "URL, profily prohlížeče a požadované druhy důkazů"
+      capture_kinds: []
+      evidence_source: support
+      profile_fields: []
+      dependencies: [WEB-MAP-00]
     title: "Společný sběr webových podkladů"
     kind: support
   UX-WIKI-03:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Nákupní cesta s košíkem"
+      evidence: "Stavy košíku před změnou a po ní"
+      settings: "Varianty, množství, ceny a DPH"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Košík"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -104,6 +285,16 @@ scenarios:
       C2: "Mezisoučet odpovídá množství, cenám a režimu DPH."
       C3: "Odebraná varianta se po návratu neobjeví."
   UX-WIKI-04:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Nákupní cesta s dopravou nebo odběrem"
+      evidence: "Zobrazené možnosti, ceny a termíny"
+      settings: "Povolená doprava, pobočka, ceny a termíny"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Doprava a osobní odběr"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -112,6 +303,16 @@ scenarios:
       C2: "Cena dopravy a místo odběru odpovídají očekávání."
       C3: "Termín expedice je odlišen od termínu odběru."
   UX-WIKI-05:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Checkout v testovacím prostředí"
+      evidence: "Záznam kroků a koncového stavu"
+      settings: "Povolené možnosti, očekávaná cena a bod ukončení"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Checkout bez objednání"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -122,10 +323,28 @@ scenarios:
       C4: "Host může pokračovat bez registrace, pokud je tato cesta požadována."
     conditional: {C4: project_profile}
   UX-WIKI-06:
+    preflight:
+      url_scope: configured
+      applies_to: "Důležitý průchod na mobilu"
+      evidence: "Snímky navigace, detailu, cíle a překryvů"
+      settings: "Mobilní profil, cesta a očekávaný cíl"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Mobilní průchod"
     source: project_evidence
     criteria: {"C1": "Je doložen průchod přes mobilní navigaci.", "C2": "Dosažený cíl odpovídá službě nebo variantě a ceně.", "C3": "Povinné ovládací prvky jsou čitelné a dostupné v daném zobrazení. Ulož snímky navigace, detailu, cíle a případných překryvů. Emulaci zaznamenej v reportu."}
   UX-WIKI-07:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránky s podmínkami vrácení"
+      evidence: "Text podmínek a referenční výřez"
+      settings: "Trh, lhůty, pravidla a případné poplatky"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Vrácení zboží"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -136,48 +355,132 @@ scenarios:
     conditional: {C3: project_profile}
     content_review: [C2]
   UX-LANG-02:
+    preflight:
+      url_scope: configured
+      applies_to: "Starší vícejazyčný profil se společným scénářem"
+      evidence: "HTML obou verzí a obsahové ověření dle profilu"
+      settings: "Dvojice URL a povinná pole"
+      capture_kinds: [html]
+      evidence_source: translation
+      profile_fields: [applicable]
+      dependencies: [WEB-MAP-00, WEB-CAPTURE-00]
     title: "Shoda nabídky a podmínek"
     source: translation
     capture: [html]
     content_review: [C2]
     criteria: {C1: localized_fields_present, C2: preserved_meaning}
   UX-LANG-02A:
+    preflight:
+      url_scope: language_pairs
+      applies_to: "Všechny očekávané jazykové dvojice"
+      evidence: "HTML a HTTP obou URL a odkazy hreflang"
+      settings: "Mapa dvojic, deklarované jazyky a schválené výjimky"
+      capture_kinds: [html, http]
+      evidence_source: split_translation
+      profile_fields: [applicable, language]
+      dependencies: [WEB-CAPTURE-00]
     title: "Pokrytí jazykových variant"
     source: split_translation
     implementation_batch: language_split
     criteria: {C1: "Pokrytí jazykových variant"}
   UX-LANG-02B:
+    preflight:
+      url_scope: language_pairs
+      applies_to: "Platné dvojice stránek s metadaty"
+      evidence: "Title a meta description obou verzí"
+      settings: "Pole, povinné hodnoty a pravidla významu dle profilu"
+      capture_kinds: [html]
+      evidence_source: split_translation
+      profile_fields: [applicable, language]
+      dependencies: [WEB-CAPTURE-00, UX-LANG-02A]
     title: "Lokalizace titulků a metadat"
     source: split_translation
     implementation_batch: language_split
     criteria: {C1: "Lokalizace titulků a metadat"}
   UX-LANG-02C:
+    preflight:
+      url_scope: language_pairs
+      applies_to: "Platné dvojice stránek s nadpisy"
+      evidence: "Nadpisy obou verzí podle úrovně a pořadí"
+      settings: "Selektory, očekávané úrovně a rozsah H1 až H6"
+      capture_kinds: [html]
+      evidence_source: split_translation
+      profile_fields: [applicable, language]
+      dependencies: [WEB-CAPTURE-00, UX-LANG-02A]
     title: "Lokalizace nadpisů"
     source: split_translation
     implementation_batch: language_split
     criteria: {C1: "Lokalizace nadpisů"}
   UX-LANG-02D:
+    preflight:
+      url_scope: language_pairs
+      applies_to: "Platné dvojice s měřitelnými údaji"
+      evidence: "Hodnoty, jednotky a kontext obou verzí"
+      settings: "Referenční hodnoty, jednotky a očekávání trhů"
+      capture_kinds: [html]
+      evidence_source: split_translation
+      profile_fields: [applicable, language]
+      dependencies: [WEB-CAPTURE-00, UX-LANG-02A]
     title: "Měřitelné údaje napříč jazyky"
     source: split_translation
     implementation_batch: language_split
     criteria: {C1: "Měřitelné údaje napříč jazyky"}
   UX-LANG-02E:
+    preflight:
+      url_scope: language_pairs
+      applies_to: "Platné dvojice produktů nebo služeb"
+      evidence: "Výřezy popisů v obou jazycích"
+      settings: "Selektory a významová kritéria pro popisy"
+      capture_kinds: [html]
+      evidence_source: split_translation
+      profile_fields: [applicable, language]
+      dependencies: [WEB-CAPTURE-00, UX-LANG-02A]
+      conditional_dependencies:
+        "language.requires_data=true": [UX-LANG-02D]
     title: "Význam popisů produktů a služeb"
     source: split_translation
     implementation_batch: language_split
     criteria: {C1: "Význam popisů produktů a služeb"}
   UX-LANG-02F:
+    preflight:
+      url_scope: language_pairs
+      applies_to: "Platné dvojice obchodních podmínek"
+      evidence: "Výřezy odpovídajících ustanovení"
+      settings: "Selektory, trhy a požadovaná ustanovení"
+      capture_kinds: [html]
+      evidence_source: split_translation
+      profile_fields: [applicable, language]
+      dependencies: [WEB-CAPTURE-00, UX-LANG-02A]
     title: "Význam obchodních podmínek"
     source: split_translation
     implementation_batch: language_split
     criteria: {C1: "Význam obchodních podmínek"}
   UX-A11Y-01:
+    preflight:
+      required_features: [form]
+      url_scope: configured
+      applies_to: "Formulář s validací"
+      evidence: "Snímek, DOM a případně záznam asistivní technologie"
+      settings: "Pole, vstup, očekávaná chyba a požadavek na oznámení"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Přístupné chyby formuláře"
     source: project_evidence
     content_review: [C1]
     criteria: {"C1": "Popis chyby sděluje, co je potřeba opravit.", "C2": "Chyba je programově spojená s polem nebo dostupná řízeným způsobem přes fokus.", "C3": "Pokud se požaduje skutečné oznámení, dolož chování asistivní technologie. Pouhá přítomnost atributu nebo snímek oznámení neprokazuje. Ulož snímek, relevantní DOM a případný záznam oznámení."}
     conditional: {C3: profile_requires_assistive_announcement}
   UX-L10N-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Prostředí s povolenou pseudolokalizací"
+      evidence: "Snímky, texty a výsledky průchodu"
+      settings: "Jazykový profil, viewport a klíčové prvky"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Pseudolokalizace a rozložení"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -186,6 +489,15 @@ scenarios:
       C2: "Ovládací prvky jsou čitelné bez ořezu a překryvu."
       C3: "Klíčový ovládací prvek zůstává použitelný."
   UX-L10N-02:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránky s místními formáty"
+      evidence: "Vykreslené hodnoty a původní hodnoty"
+      settings: "Jazyk, trh, měna a pravidla formátování"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Místní formáty"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -193,6 +505,15 @@ scenarios:
       C1: "Vykreslené formáty odpovídají profilu jazyka a trhu."
       C2: "Původní čísla a měny mají stejnou hodnotu po formátování."
   AI-SEARCH-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Schválené odpovědi o produktech"
+      evidence: "Uložená odpověď a srovnatelná reference"
+      settings: "Produkt, varianta, měna a období"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Cena a dostupnost v odpovědi"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -202,6 +523,15 @@ scenarios:
       C3: "Dostupnost odpovídá referenci ze stejného období."
     content_review: [C1]
   AI-SEARCH-02:
+    preflight:
+      url_scope: configured
+      applies_to: "Schválené odpovědi s citacemi"
+      evidence: "Tvrzení, citace a výřezy zdroje"
+      settings: "Záměr, povinné citace a schválené zdroje"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Věcná opora citace"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -211,10 +541,28 @@ scenarios:
     conditional: {C2: project_profile}
     content_review: [C1]
   SEO-TECH-01:
+    preflight:
+      url_scope: mapped
+      applies_to: "Prioritní URL posuzované pro indexaci"
+      evidence: "HTTP, HTML, robots, sitemap a zdroje objevení"
+      settings: "Prostředí, očekávaná indexovatelnost a canonical"
+      capture_kinds: [html, http]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-MAP-00, WEB-CAPTURE-00]
     title: "Dostupnost a připravenost k indexaci"
     source: project_evidence
     criteria: {"C1": "Prioritní URL jsou dostupné a případné přesměrování vede na očekávaný cíl.", "C2": "Nastavení procházení, indexovatelnosti a canonical odpovídá prostředí.", "C3": "Sitemap, interní odkazy a jazykové vazby odpovídají požadovanému rozsahu. Ulož stavy HTTP, návazné URL, relevantní výřezy hlaviček a HTML i zdroj objevení. Skutečnou indexaci eviduj odděleně, pokud je doložená z nástroje vyhledávače."}
   SEO-VIS-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Web s dostupnými exporty vyhledávání"
+      evidence: "Porovnatelné exporty dotazů, URL a metrik"
+      settings: "Poskytovatel, období, filtry a případný cíl"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Viditelnost v organickém vyhledávání"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -224,6 +572,15 @@ scenarios:
       C3: "Doložená hodnota splňuje nakonfigurovaný cíl."
     conditional: {C3: project_profile}
   AI-SEARCH-03:
+    preflight:
+      url_scope: configured
+      applies_to: "Schválené měření viditelnosti v AI"
+      evidence: "Uložené odpovědi nebo exporty s metrikami"
+      settings: "Dotazy, poskytovatelé, rozsah a případný cíl"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Viditelnost webu v AI odpovědích"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -233,35 +590,108 @@ scenarios:
       C3: "Výsledek splňuje nakonfigurovaný cíl viditelnosti."
     conditional: {C3: project_profile}
   SEO-TECH-02:
+    preflight:
+      url_scope: mapped
+      applies_to: "Stránky s očekávanými strukturovanými daty"
+      evidence: "Značkování, referenční hodnoty a výsledek validace"
+      settings: "URL, typy a požadované vlastnosti"
+      capture_kinds: [html]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Strukturovaná data"
     source: project_evidence
     criteria: {"C1": "Očekávané typy a vlastnosti lze přečíst a odpovídají profilu kontroly.", "C2": "Hodnoty odpovídají viditelnému nebo jinému určenému referenčnímu obsahu. Ulož výřez značkování, referenční hodnoty a výsledek validace. [Google – testování strukturovaných dat](https://developers.google.com/search/docs/appearance/structured-data/generate-structured-data-with-javascript)"}
   UX-A11Y-02:
+    preflight:
+      url_scope: configured
+      applies_to: "Stránky ověřované při zvětšení"
+      evidence: "Snímky, viewport, míra zvětšení a dosažený stav"
+      settings: "Rozsah zvětšení a klíčové ovládací prvky"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Čitelnost a ovládání při zvětšení"
     source: project_evidence
     criteria: {"C1": "Povinný obsah zůstává čitelný.", "C2": "Klíčové akce zůstávají dostupné.", "C3": "Obsah se ve stanoveném rozsahu přizpůsobí s doložením případné výjimky. Ulož rozměry viewportu nebo zvětšení, snímky a poslední dosažený stav. [W3C – přizpůsobení rozložení](https://www.w3.org/WAI/WCAG22/Understanding/reflow)"}
   WEB-ERR-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Určené neexistující nebo odstraněné URL"
+      evidence: "HTTP, přesměrování a snímek"
+      settings: "Testovací URL, očekávaný stav a pravidla návratu"
+      capture_kinds: [http, screenshot]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Neexistující a odstraněné stránky"
     source: project_evidence
     criteria: {"C1": "Kód nebo schválené přesměrování odpovídá očekávání.", "C2": "Veřejná chybová stránka pomůže s návratem, pokud je to požadavek. Ulož HTTP a snímek."}
   SEO-TECH-04:
+    preflight:
+      url_scope: mapped
+      applies_to: "Stránky v určeném rozsahu metadat"
+      evidence: "Title, description a příslušné URL"
+      settings: "Rozsah a pravidla pro obsah metadat"
+      capture_kinds: [html]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Titulky a popisy prioritních stránek"
     source: project_evidence
     content_review: [C1, C2]
     criteria: {"C1": "Titulek výstižně identifikuje stránku.", "C2": "Požadované popisy odpovídají tématu. Ulož hodnoty a URL. Rozsah se týká údajů na stránce."}
   UX-A11Y-05:
+    preflight:
+      url_scope: mapped
+      applies_to: "Stránky v rozsahu kontroly přístupnosti"
+      evidence: "Nadpisy, oblasti a výřezy stromu přístupnosti"
+      settings: "Rozsah stránek, ovládacích prvků a důležitých obrázků"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Nadpisy, oblasti stránky a textové alternativy"
     source: project_evidence
     criteria: {"C1": "Struktura umožňuje orientaci.", "C2": "Funkční prvky mají srozumitelný přístupný název.", "C3": "Důležité obrázky mají přiměřenou alternativu. Ulož výřezy stromu přístupnosti a výsledky položek."}
   WEB-FORM-02:
+    preflight:
+      required_features: [form]
+      url_scope: configured
+      applies_to: "Formulář s validací a opravou vstupu"
+      evidence: "Stavy polí a hlášek před opravou a po ní"
+      settings: "Formulář, testovací hodnoty a pravidla zachování polí"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Validace a zachování vyplněných polí"
     source: project_evidence
     criteria: {"C1": "Chyba odpovídá vstupu.", "C2": "Správně zadané hodnoty zůstanou zachované podle zadání. Ulož stavy před a po opravě. Přístupnost hlášky ověří UX-A11Y-01."}
   WEB-UX-01:
+    preflight:
+      url_scope: configured
+      applies_to: "Klíčový průchod ve více prohlížečích"
+      evidence: "Výsledky, verze prohlížečů a artefakty"
+      settings: "Trasa a povinné prohlížeče či profily"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Klíčový průchod ve více prohlížečích"
     source: project_evidence
     criteria: {"C1": "Cílový stav je dosažen ve všech povinných konfiguracích. Ulož verze, typ emulace a artefakty podle konfigurace."}
   SEO-TECH-05:
+    preflight:
+      url_scope: configured
+      applies_to: "Web s duplicitními nebo filtrovanými URL"
+      evidence: "HTTP, HTML, canonical a viditelné odkazy"
+      settings: "Varianty URL, očekávané cíle a pravidla indexace"
+      capture_kinds: [html, http]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Duplicitní URL a filtrování katalogu"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -271,10 +701,29 @@ scenarios:
       C3: "Povinné viditelné odkazy mají očekávané cíle, pokud jsou součástí rozsahu."
     conditional: {C3: project_profile}
   SEO-TECH-06:
+    preflight:
+      url_scope: configured
+      applies_to: "Povinné cílové stránky"
+      evidence: "Mapa, zdroje objevení a doložené cesty"
+      settings: "Prioritní URL a očekávané přístupové cesty"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-MAP-00]
     title: "Dohledatelnost prioritních stránek"
     source: project_evidence
     criteria: {"C1": "Každá povinná stránka má očekávanou přístupovou cestu. Ulož zdroje objevení, cestu a mezery pokrytí."}
   SEO-LOCAL-01:
+    preflight:
+      required_features: [branches]
+      url_scope: configured
+      applies_to: "Web s pobočkami a veřejnými profily"
+      evidence: "Údaje webu, veřejný export a reference"
+      settings: "Seznam poboček a ověřené údaje"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Konzistence informací o pobočkách"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -282,6 +731,16 @@ scenarios:
       C1: "Údaje webu odpovídají ověřené referenci."
       C2: "Údaje uloženého exportu veřejného profilu odpovídají referenci."
   SHOP-PRICE-01:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Nákupní cesta se srovnatelným produktem"
+      evidence: "Cena a rozpis jednotlivých kroků"
+      settings: "Varianta, trh, měna, DPH a referenční cena"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Konzistence ceny napříč nákupní cestou"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -290,6 +749,16 @@ scenarios:
       C2: "Ceny jednotlivých kroků odpovídají referenci."
       C3: "Rozpis ceny dává očekávaný součet."
   SHOP-PROMO-01:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Nákupní cesta se schválenými testovacími kódy"
+      evidence: "Oddělené relace, ceny a hlášky"
+      settings: "Testovací kódy, podmínky a očekávané výsledky"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Slevový kód a podmínky akce"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -298,6 +767,16 @@ scenarios:
       C2: "Neplatný kód nemění cenu a vrací očekávaný důvod."
       C3: "Důkazy pocházejí z oddělených testovacích relací."
   SHOP-FEED-01:
+    preflight:
+      required_features: [product_feed]
+      url_scope: configured
+      applies_to: "Web s produktovým feedem"
+      evidence: "Výřezy feedu, webu a referenčního záznamu"
+      settings: "Trh, čas, SKU a rozsah porovnání"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Shoda produktového feedu s webem"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -305,6 +784,16 @@ scenarios:
       C1: "Feed, web a referenční záznam mají stejný trh a srovnatelný okamžik."
       C2: "SKU, cena, měna, dostupnost a URL odpovídají uložené referenci."
   WEB-MEASURE-01:
+    preflight:
+      required_features: [analytics]
+      url_scope: configured
+      applies_to: "Schválená akce s měřením"
+      evidence: "Záznam události a potvrzení příjemce"
+      settings: "Specifikace události, očekávaný počet a korelační ID"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Měření klíčové akce"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -312,10 +801,29 @@ scenarios:
       C1: "Název a povolené parametry události odpovídají specifikaci."
       C2: "Příjemce potvrdil očekávaný počet událostí se správným korelačním ID."
   WEB-CONSENT-01:
+    preflight:
+      required_features: [consent]
+      url_scope: configured
+      applies_to: "Web s volbou souhlasu"
+      evidence: "Průchod odmítnutím a uložený stav či cookies"
+      settings: "Povolený scénář a seznam měřicích cookies"
+      capture_kinds: []
+      evidence_source: interaction
+      profile_fields: [applicable]
+      dependencies: []
     title: "Uložení a změna volby souhlasu"
     source: interaction
     criteria: {C1: rejected_choice_persists, C2: configured_measurement_cookies_absent}
   AI-SEARCH-04:
+    preflight:
+      url_scope: configured
+      applies_to: "Schválené měření odpovědí pro více trhů"
+      evidence: "Uložené odpovědi pro všechny požadované jazyky"
+      settings: "Záměry, jazyky, trhy a očekávané odkazy"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Výsledky AI pro odlišné jazyky a trhy"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -325,6 +833,16 @@ scenarios:
       C3: "Obsah odpovídá schválenému záměru ve všech použitých jazycích."
     content_review: [C3]
   AI-SEARCH-05:
+    preflight:
+      required_features: [internal_ai_search]
+      url_scope: configured
+      applies_to: "Web s interním AI hledáním"
+      evidence: "Záznam dotazu, odpovědi a případné náhradní cesty"
+      settings: "Schválený dotaz bez podkladu a očekávané omezení"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: []
     title: "Zotavení interního AI hledání bez opory"
     source: project_evidence
     implementation_batch: catalogue_extension
@@ -335,22 +853,68 @@ scenarios:
     conditional: {C3: project_profile}
     content_review: [C2]
   WEB-HTTP-01:
+    preflight:
+      url_scope: mapped
+      applies_to: "URL v rozsahu HTTP a HTTPS"
+      evidence: "HTTP, výsledná URL a pozorovaný smíšený obsah"
+      settings: "Povolené protokoly, cíle a pravidla prostředí"
+      capture_kinds: [html, http]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "HTTPS a smíšený obsah"
     source: project_evidence
     criteria: {"C1": "HTTPS a výsledná URL odpovídají projektovému očekávání.", "C2": "Smíšený obsah je rozlišen podle pozorovaného chování a prokázaného zdroje."}
   SEO-LINK-01:
+    preflight:
+      url_scope: mapped
+      applies_to: "Stránky s interními odkazy a kotvami"
+      evidence: "Zdrojový odkaz, odpověď a cílová kotva"
+      settings: "Rozsah odkazů a pravidla URL"
+      capture_kinds: [html, http]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-MAP-00, WEB-CAPTURE-00]
     title: "Integrita interních odkazů a kotev"
     source: project_evidence
     criteria: {"C1": "Zdrojový odkaz, odpověď cíle a kotva odpovídají očekávání. Timeout je chybějící důkaz."}
   WEB-FORM-04:
+    preflight:
+      required_features: [form]
+      url_scope: configured
+      applies_to: "Stránky s veřejným formulářem"
+      evidence: "Pasivně dostupné HTML nebo DOM a viditelné signály"
+      settings: "Seznam formulářů a očekávané viditelné signály"
+      capture_kinds: [html]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Pasivní inventura ochranných signálů formuláře"
     source: project_evidence
     criteria: {"C1": "Pasivní ochranné signály jsou doložené a hodnocené v mezích viditelného důkazu."}
   SEO-CONTENT-02:
+    preflight:
+      url_scope: mapped
+      applies_to: "Stránky s hlavním obsahem"
+      evidence: "Výstup extrakce a odpovídající pasáže stránky"
+      settings: "Rozsah a očekávané oblasti obsahu"
+      capture_kinds: [html]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Extrahovatelnost hlavního obsahu"
     source: project_evidence
     criteria: {"C1": "Extrakce hlavního obsahu zachycuje relevantní pasáže a jejich původ."}
   UX-L10N-03:
+    preflight:
+      url_scope: mapped
+      applies_to: "Lokalizované stránky v rozsahu"
+      evidence: "Pozorované texty a jejich URL"
+      settings: "Očekávaný jazyk a schválené výjimky"
+      capture_kinds: [html]
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-CAPTURE-00]
     title: "Čistota lokalizovaného textu"
     source: project_evidence
     criteria: {"C1": "Pozorovaný text odpovídá očekávanému jazyku a schváleným výjimkám."}

@@ -32,7 +32,7 @@ def _metadata(url, status, headers, redirects):
                        "cookies": cookies}).encode("utf-8")
 
 
-def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000):
+def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000, locale=None):
     if set(kinds) - {"http", "html", "file"}:
         raise ValueError("Browser artifacts require a browser profile")
     if timeout <= 0 or max_bytes < 1:
@@ -55,7 +55,10 @@ def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000):
             return redirected
 
     opener = build_opener(ProxyHandler({}), ScopedRedirect())
-    request = Request(scoped_url(url, scope), headers={"User-Agent": "CodexWebAudit/1"})
+    headers = {"User-Agent": "CodexWebAudit/1"}
+    if locale is not None:
+        headers["Accept-Language"] = locale
+    request = Request(scoped_url(url, scope), headers=headers)
     try:
         response = opener.open(request, timeout=timeout)
     except HTTPError as exc:
@@ -80,7 +83,8 @@ def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000):
 
 
 def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
-                    timeout=8, max_bytes=2_000_000, max_requests=80, observe=None, observe_error_pages=False, local_post_url=None):
+                    timeout=8, max_bytes=2_000_000, max_requests=80, observe=None,
+                    observe_error_pages=False, local_post_url=None, on_error=None, locale=None):
     from playwright.sync_api import Error, sync_playwright
 
     if engine not in ("chromium", "firefox", "webkit") or timeout <= 0 or max_requests < 1:
@@ -96,7 +100,8 @@ def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
         with sync_playwright() as playwright:
             browser = getattr(playwright, engine).launch(headless=True, timeout=timeout * 1000)
             try:
-                with browser.new_context(viewport=viewport, service_workers="block", accept_downloads=False) as context:
+                with browser.new_context(viewport=viewport, locale=locale, service_workers="block",
+                                         accept_downloads=False) as context:
                     count = 0
                     posted = False
                     deadline = time.monotonic() + timeout
@@ -162,6 +167,7 @@ def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
                         result["screenshot"] = page.screenshot()
             finally:
                 browser.close()
-    except Error:
-        pass
+    except Error as error:
+        if on_error is not None:
+            on_error(error)
     return {kind: data for kind, data in result.items() if len(data) <= max_bytes}

@@ -45,3 +45,11 @@ Pro neveřejné implementace veď konkrétní záznamy v soukromém registru a p
 1. V PR implementace změň lock a případný kompatibilní ukazatel verze spolu s převzetím šablony. Připoj interní testy, stav přejímky a postup návratu.
 2. Po sloučení aktualizuj centrální registr samostatným PR v repozitáři šablony a odkaž na PR implementace. Pro dostupný pilot můžeš doplnit pilotní položku dříve.
 3. Po doloženém nasazení aktualizuj příslušné prostředí a jeho referenci. Případná neshoda se ověřuje proti locku v konkrétní větvi a proti běžícímu commitu, pokud jde o produkci.
+
+
+### Převzetí vstupní kontroly webových běhů
+
+1. Vycházej z oficiálního GitHub Release. Ověř tag a commit, připni je v locku projektu a zaznamenej původní hodnoty.
+2. Ověř stávající profily. Vstupní kontrolu zapni v `preflight` podle [návodu k nastavení](WEB_AUDIT.md#společná-vstupní-kontrola-běhu). Nastav typ webu, startovní URL, povolený rozsah a očekávané jazyky. U scénářů vyžadujících projektové důkazy zachovej jejich selektory a reference.
+3. U nového testovacího běhu ověř mapu, plán důkazů a jazykové páry. V průběhu zkontroluj u jazykových úloh stav položek a obnovu ze stejné fronty. Pokud je povolený report a Telegram, ověř, že zpráva o konci přijde po uložení reportu.
+4. Před nasazením zálohuj provozní SQLite a odpovídající artefakty se stejnou identitou běhu. Probíhající běh nech dokončit na původní verzi nebo ho řízeně zastav před přepnutím pracovníků. Při návratu obnov původní tag, lock, konfiguraci a podle potřeby společnou zálohu fronty a artefaktů.

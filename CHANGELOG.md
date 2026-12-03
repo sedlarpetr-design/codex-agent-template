@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8.0
+
+- Add shared web run preflight, a structured scenario catalogue, and resumable evidence collection.
+- Discover language variants and validate regional links and headings across selected language pairs.
+- Integrate optional reporting and lifecycle notifications, and document upgrade and rollback.
+
 ## 2.7.1 (2026-12-02)
 
 - Let Web Tester projects finalize a selected set of tests through the shared queue and publish an optional JSON report, while keeping individual results available as tests finish.

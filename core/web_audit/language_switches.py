@@ -17,7 +17,7 @@ def verify_mapped_switches(descriptor, manifest, root):
     selector = scope.get("content_selector", "main")
     profile = descriptor["profile"]
     options = scope.get("browser_profiles", {}).get(profile, {})
-    if not scope.get("map_ref") or len(languages) < 2:
+    if not (scope.get("map_ref") or scope.get("setup_ref")) or len(languages) < 2:
         raise ValueError("Mapped language switching requires a pinned map and explicit languages")
 
     documents = {}
@@ -61,16 +61,18 @@ def verify_mapped_switches(descriptor, manifest, root):
             pending[code] = row
         if not pending:
             continue
+        failure = {}
         captured = browser_collect(
             scope, url, (), engine=options.get("engine", "chromium"), viewport=options.get("viewport"),
             timeout=30, observe=lambda page, context: _switch_directions(page, url, pending, settings, selector),
+            on_error=lambda error: failure.update(_browser_error(error)),
         )
         browser_rows = json.loads(captured["language_switches"]) if captured.get("language_switches") else {}
         browser_ref = "artifact://sha256/" + put_blob(root, captured["language_switches"]) if browser_rows else None
         for code, row in pending.items():
             measured = browser_rows.get(code)
             if measured is None:
-                records.append({**row, "state": "NEOVĚŘENO", "reason": "browser_evidence_missing"})
+                records.append({**row, "state": "NEOVĚŘENO", "reason": "browser_evidence_missing", **failure})
                 continue
             records.append({**row, **measured, "evidence": row["evidence"] + [browser_ref]})
 
@@ -85,38 +87,52 @@ def verify_mapped_switches(descriptor, manifest, root):
     return observations
 
 
+def _browser_error(error):
+    return {"error_type": type(error).__name__, "detail": str(error).splitlines()[0][:300] if str(error) else ""}
+
+
 def _switch_directions(page, source_url, pending, settings, content_selector):
-    from playwright.sync_api import TimeoutError
+    from playwright.sync_api import Error
 
     output = {}
+    for code, row in pending.items():
+        try:
+            output[code] = _switch_direction(page, source_url, code, row, settings, content_selector)
+        except Error as error:
+            output[code] = {"state": "NEOVĚŘENO", "reason": "browser_evidence_missing", **_browser_error(error)}
+    return {"language_switches": json.dumps(output, ensure_ascii=False).encode("utf-8")}
+
+
+def _switch_direction(page, source_url, code, row, settings, content_selector):
+    from playwright.sync_api import TimeoutError
+
     identity = settings.get("identity_selector", content_selector)
     switcher = settings.get("switcher_selector", "a[href]")
-    for code, row in pending.items():
-        target = row["target_url"]
-        if page.url != source_url:
-            response = page.goto(source_url, wait_until="domcontentloaded")
-            if response is None or not response.ok:
-                continue
-        links = page.locator(switcher)
-        candidates = links.evaluate_all(
-            "(links, target) => links.map((node, i) => node.href === target ? i : -1).filter(i => i >= 0)",
-            target,
-        )
-        visible = next((links.nth(index) for index in candidates if links.nth(index).is_visible()), None)
-        reason = "switch_control_missing"
-        if visible is not None:
-            try:
-                visible.click(timeout=3000)
-                page.wait_for_url(target, wait_until="domcontentloaded", timeout=3500)
-            except TimeoutError:
-                pass
-            reason = "unexpected_destination"
-        actual_lang = (page.locator("html").get_attribute("lang") or "").lower().split("-", 1)[0]
-        switched = visible is not None and page.url == target and target != source_url
-        equivalent = switched and actual_lang == code and page.locator(identity).first.is_visible()
-        output[code] = {
-            "actual_url": page.url, "actual_language": actual_lang, "direction": switched, "equivalent": equivalent,
-            "state": "SPLNĚNO" if equivalent else "NESPLNĚNO",
-            "reason": "verified" if equivalent else "target_identity_or_language_mismatch" if switched else reason,
-        }
-    return {"language_switches": json.dumps(output, ensure_ascii=False).encode("utf-8")}
+    target = row["target_url"]
+    if page.url != source_url:
+        response = page.goto(source_url, wait_until="domcontentloaded")
+        if response is None or not response.ok:
+            return {"state": "NEOVĚŘENO", "reason": "source_unavailable"}
+    links = page.locator(switcher)
+    candidates = links.evaluate_all(
+        "(links, target) => links.map((node, i) => node.href === target ? i : -1).filter(i => i >= 0)",
+        target,
+    )
+    visible = next((links.nth(index) for index in candidates if links.nth(index).is_visible()), None)
+    reason = "switch_control_missing"
+    if visible is not None:
+        try:
+            visible.click(timeout=3000)
+            page.wait_for_url(target, wait_until="domcontentloaded", timeout=3500)
+        except TimeoutError as error:
+            if page.url != target:
+                raise error
+        reason = "unexpected_destination"
+    actual_lang = (page.locator("html").get_attribute("lang") or "").lower().split("-", 1)[0]
+    switched = visible is not None and page.url == target and target != source_url
+    equivalent = switched and actual_lang == code and page.locator(identity).first.is_visible()
+    return {
+        "actual_url": page.url, "actual_language": actual_lang, "direction": switched, "equivalent": equivalent,
+        "state": "SPLNĚNO" if equivalent else "NESPLNĚNO",
+        "reason": "verified" if equivalent else "target_identity_or_language_mismatch" if switched else reason,
+    }
