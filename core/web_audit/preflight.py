@@ -67,9 +67,7 @@ def language_inventory(scope, inventory, expected_languages, required_locales=()
             for key, entry in sorted(dictionary.items())}, pairs
 
 
-def prepare(root, scope, config, *, fetch=http_collect):
-    from .discovery import discover_map
-
+def validate_preflight(scope, config):
     website_type = config.get("website_type")
     if not isinstance(website_type, str) or not website_type.strip():
         raise ValueError("Preflight requires a website type")
@@ -93,6 +91,20 @@ def prepare(root, scope, config, *, fetch=http_collect):
         raise ValueError("Preflight features must be true or false")
     seed = scoped_url(scope["primary_url"], scope)
     sitemaps = config.get("sitemaps")
+    if sitemaps is not None:
+        if not isinstance(sitemaps, list) or len(sitemaps) > 10:
+            raise ValueError("Preflight requires at most ten sitemap URLs")
+        for url in sitemaps:
+            scoped_url(url, scope)
+    return website_type, languages, required_locales, features, seed, sitemaps, max_pages, error_limit
+
+
+def prepare(root, scope, config, *, fetch=http_collect, checkpoint=None):
+    from .discovery import discover_map
+
+    website_type, languages, required_locales, features, seed, sitemaps, max_pages, error_limit = validate_preflight(
+        scope, config,
+    )
     if sitemaps is None:
         candidate = urljoin(seed, "/sitemap.xml")
         try:
@@ -101,8 +113,12 @@ def prepare(root, scope, config, *, fetch=http_collect):
             sitemaps = []
         try:
             robots_url = scoped_url(urljoin(seed, "/robots.txt"), scope)
-            response = fetch(scope, robots_url, ("file",))
-            for line in response.get("file", b"").decode("utf-8", errors="replace").splitlines():
+            def find_sitemaps():
+                value = fetch(scope, robots_url, ("file",))
+                return value.get("file", b"").decode("utf-8", errors="replace")
+
+            robots_text = checkpoint("robots", robots_url, find_sitemaps) if checkpoint else find_sitemaps()
+            for line in robots_text.splitlines():
                 field, _, value = line.partition(":")
                 if field.casefold() == "sitemap" and value.strip() and len(sitemaps) < 10:
                     try:
@@ -116,7 +132,7 @@ def prepare(root, scope, config, *, fetch=http_collect):
     if not isinstance(sitemaps, list) or not all(isinstance(url, str) for url in sitemaps):
         raise ValueError("Preflight sitemaps must be a list of URLs")
     observed = discover_map(root, scope, [seed], fetch, sitemaps=sitemaps,
-                            max_pages=max_pages, error_limit=error_limit)
+                            max_pages=max_pages, error_limit=error_limit, checkpoint=checkpoint)
     languages_found, pairs = language_inventory(scope, observed["inventory"], languages, required_locales)
     return {"schema_version": 1, "run_id": scope["run_id"], "website_type": website_type,
             "expected_languages": languages, "required_locales": required_locales,

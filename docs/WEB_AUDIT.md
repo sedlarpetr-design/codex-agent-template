@@ -452,16 +452,30 @@ a `features`. Uváděj pouze ověřené projektové příznaky. Výslovné
 `features.form: false` zaznamená příslušné kontroly jako nepoužitelné.
 Konkrétní rozsah scénáře lze předat v `preflight_urls`.
 
-Zařazení vrátí `setup_job_id` a stabilní ID scénářů. Po dokončení
-úlohy setupu obsahuje její artefakt `setup_ref`, `capture_id` a
-případné ID reportu. Používej stejný adresář artefaktů na straně
-spouštěče i pracovníků (`CODEX_WEB_AUDIT_ARTIFACTS`). Setup ukládá
-pozorovaný číselník, jazykové vazby, konfiguraci rozsahu, dohledané funkce
-a plán důkazů. Obslužný sběr slučuje požadavky podle URL a
-prohlížečového profilu a ukládá dostupné podklady i výpadky.
+Zařazení vrátí `setup_job_id`, `map_job_id`, `plan_job_id` a stabilní ID
+scénářů. Všechny etapy běží ve společné frontě nad stejným adresářem
+artefaktů (`CODEX_WEB_AUDIT_ARTIFACTS`).
+
+1. Setup lokálně ověří konfiguraci a skončí bez přístupu k síti. Do
+   `task_item` setupu ukládá stav kontroly rozsahu, jazyků, scénářů,
+   zdrojů a výstupů. Jeho artefakt odkazuje na neměnnou konfiguraci
+   pomocí `configuration_ref`. Pověření spravuje prostředí projektu.
+2. Mapování načte konfiguraci a uloží zpracované sitemapy a URL do vlastních
+   `task_item`. Z checkpointů obnoví i nalezené odkazy, takže dokončené URL
+   znovu nestahuje. Výsledný inventář a pozorované deklarace odkazuje
+   jako `observed_map_ref`. Kandidátní dvojice z mapy ověřuje až `02A`.
+3. Plán sběru použije stejnou konfiguraci a dokončenou mapu. Z artefaktu
+   `plan_job_id` čti `setup_ref`, `capture_id`, výsledná ID scénářů
+   a případné `report_job_id`. Starší již založené běhy mohou tyto údaje
+   nadále vracet z artefaktu setupu. Rozpracovaný běh se zakládá na původní
+   konfiguraci i po pozdější změně projektového profilu.
+4. Sběr ukládá výsledek po URL a profilu do vlastních `task_item`. Pro
+   samostatné HTML použije kompatibilní důkaz z mapy. Při současné
+   potřebě HTML a DOM dodrží pravidlo stejné navigace. Výpadky jednotlivých
+   druhů důkazu eviduje zvlášť. Scénáře dostanou uzavřený snapshot.
 
 Pokud projekt předá 02A vlastní jazykovou matici, zůstane jeho mapování
-očekáváním. Jinak setup matici sestaví z deklarací webu a očekávaných
+očekáváním. Jinak mapování sestaví kandidátní matici z deklarací webu a očekávaných
 jazyků. 02A rozlišuje základní jazyk a region a kontroluje deklarované
 cíle i případné rozporné zpětné vazby. Přesnou cílovou adresu u vazby,
 kterou web nedeklaruje, může doložit nezávislé projektové mapování.
@@ -472,14 +486,14 @@ Při mapování se chyba načtení, chybějící HTML, odmítnutí HTML parserem
 HTTP 429 nebo HTTP 5xx eviduje u URL. Mapování pokračuje další URL.
 Soubor s jiným typem obsahu má informativní záznam a do počtu chyb se
 nezapočítává. Volitelný `preflight.mapping_error_limit` (celé číslo od 2)
-ukončí setup při dosažení zadaného počtu chyb. Při zapnutém oznámení
+ukončí úlohu mapování při dosažení zadaného počtu chyb. Při zapnutém oznámení
 dostane příjemce počet, limit a poslední důvod. Výchozí nastavení limit nemá.
 
 Při `notify: true` koordinátor zařadí oznámení startu před mapování.
 Existující notifier čte nastavení kanálů z prostředí. Přepínač
 `finalize_report` určuje tvorbu reportu. Pokud je report povolený,
 běžné závěrečné oznámení se odešle až po jeho úspěšném zápisu.
-Pokud setup nebo zápis reportu skončí chybou, odešle se oznámení
+Pokud setup, mapa, plán, sběr nebo zápis reportu skončí chybou, odešle se oznámení
 `ERROR` s důvodem a bez odkazu na report.
 Při pokusu o doručení dostane oznámení `SPLNĚNO`, pokud jej přijal
 alespoň jeden kanál. Výsledek bez doručení se uloží jako `NEOVĚŘENO`
@@ -496,7 +510,7 @@ Technickou chybu scénáře vykazuje výstup katalogu a report pomocí
 `execution_status` a `job_error`. Při terminální chybě není verdikt
 kontroly vyplněn. Stav `CHYBA ÚLOHY` se nezapočítává jako nález na webu.
 
-Pokud projekt zapnul oznámení, chyba setupu nebo zápisu reportu vytvoří
+Pokud projekt zapnul oznámení, chyba setupu, mapy, plánu, sběru nebo zápisu reportu vytvoří
 jedno závěrečné hlášení `ERROR` bez přílohy. Má přednost před úspěšným
 shrnutím a obsahuje diagnostiku úlohy. Závěrečný report při úspěchu
 zůstává podmíněný skutečným zápisem. Stav doručení eviduje samostatná

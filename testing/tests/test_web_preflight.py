@@ -114,7 +114,7 @@ class PreflightTests(TestCase):
                     with Coordinator(db) as queue:
                         while job := queue.claim("resume"):
                             self.assertTrue(handle(queue, job))
-                        completed = json.loads(queue.get_job(run["setup_job_id"])["artifact"])
+                        completed = json.loads(queue.get_job(run["plan_job_id"])["artifact"])
                         run = {**run, **completed}
                         snapshot = read_snapshot(queue, run["capture_id"])
                         outcomes = catalogue_results(queue, run["jobs"])
@@ -170,7 +170,7 @@ class PreflightTests(TestCase):
             outcome = json.loads(notification["artifact"])
             self.assertTrue(outcome["sent"])
             self.assertEqual(outcome["status"], "ERROR")
-            completed = json.loads(queue.get_job(run["setup_job_id"])["artifact"])
+            completed = json.loads(queue.get_job(run["plan_job_id"])["artifact"])
             run = {**run, **completed}
             snapshot = read_snapshot(queue, run["capture_id"])
             source_request = next(row for row in snapshot["requested"] if row["url"] == scope["primary_url"])
@@ -185,11 +185,16 @@ class PreflightTests(TestCase):
 
     def test_setup_storage_failure_sends_error(self):
         with TemporaryDirectory() as root, Coordinator() as queue:
-            scope = {"run_id": "failed-setup"}
-            config = {"preflight": {}, "scenarios": {"UX-LANG-02A": {}}, "notify": True}
+            scope = {"run_id": "failed-setup", "site_id": "fixture", "environment": "test",
+                     "allowed_hosts": ["fixture.invalid"], "primary_url": "https://fixture.invalid/",
+                     "content_languages": ["cs", "en"]}
+            config = {"preflight": {"website_type": "presentation", "sitemaps": []},
+                      "scenarios": {"UX-LANG-02A": {"applicable": {
+                          "C1": {"operator": "eq", "expected": True},
+                      }}}, "notify": True}
             run = enqueue_profile(queue, scope, config, artifact_root=root)
             with patch.dict("os.environ", {"CODEX_WEB_AUDIT_ARTIFACTS": root}), patch(
-                "core.web_audit.profile.prepare", return_value={},
+                "core.web_audit.profile.http_collect", side_effect=AssertionError("setup must stay offline"),
             ), patch("core.web_audit.profile.save_setup", side_effect=OSError), patch(
                 "notifier.send_run_notification", return_value={"sent": True},
             ) as sender:
@@ -204,8 +209,13 @@ class PreflightTests(TestCase):
         from core.web_audit.discovery import MappingErrorLimit
 
         with TemporaryDirectory() as root, Coordinator() as queue:
-            scope = {"run_id": "mapping-error-limit"}
-            config = {"preflight": {}, "scenarios": {"UX-LANG-02A": {}}, "notify": True}
+            scope = {"run_id": "mapping-error-limit", "site_id": "fixture", "environment": "test",
+                     "allowed_hosts": ["fixture.invalid"], "primary_url": "https://fixture.invalid/",
+                     "content_languages": ["cs", "en"]}
+            config = {"preflight": {"website_type": "presentation", "sitemaps": []},
+                      "scenarios": {"UX-LANG-02A": {"applicable": {
+                          "C1": {"operator": "eq", "expected": True},
+                      }}}, "notify": True}
             run = enqueue_profile(queue, scope, config, artifact_root=root)
             with patch.dict("os.environ", {"CODEX_WEB_AUDIT_ARTIFACTS": root}), patch(
                 "core.web_audit.profile.prepare",
@@ -216,13 +226,14 @@ class PreflightTests(TestCase):
             self.assertEqual([call.args[1] for call in sender.call_args_list], ["START", "ERROR"])
             summary = sender.call_args.args[2]
             self.assertEqual(
-                {key: summary[key] for key in ("scenarios", "setup", "code", "error_count", "error_limit", "last_reason")},
-                {"scenarios": 0, "setup": "setup_failed", "code": "mapping_error_limit",
+                {key: summary[key] for key in ("scenarios", "map", "code", "error_count", "error_limit", "last_reason")},
+                {"scenarios": 0, "map": "map_failed", "code": "mapping_error_limit",
                  "error_count": 2, "error_limit": 2, "last_reason": "html_parser_rejected"},
             )
-            self.assertEqual(summary["job_id"], run["setup_job_id"])
+            self.assertEqual(summary["job_id"], run["map_job_id"])
             self.assertEqual(summary["role"], "koordinator")
-            self.assertIsNone(queue.get_job(run["setup_job_id"])["verdict"])
+            self.assertIsNone(queue.get_job(run["map_job_id"])["verdict"])
+            self.assertEqual(queue.get_job(run["setup_job_id"])["verdict"], "SPLNĚNO")
 
     def test_auto_language_uses_explicit_preferences(self):
         from core.web_audit.journeys import language_switch
@@ -267,8 +278,8 @@ class PreflightTests(TestCase):
                     self.assertEqual(resumed["id"], setup["id"])
                     self.assertTrue(handle(queue, resumed))
                     self.assertEqual(queue.get_job(setup["id"])["verdict"], "SPLNĚNO")
-                    while job := queue.claim("worker"):
-                        self.assertTrue(handle(queue, job))
+                while job := queue.claim("worker"):
+                    self.assertTrue(handle(queue, job))
             self.assertEqual(catalogue_results(queue, run["jobs"])["UX-LANG-02A"]["verdict"], "SPLNĚNO")
 
     def test_regions_preserve_distinct_targets_and_required_missing_variant(self):
@@ -285,3 +296,88 @@ class PreflightTests(TestCase):
         missing = next(pair for pair in pairs if pair["target_hreflang"] == "en-ca")
         self.assertEqual(missing["mapping_issue"], "missing_target")
         self.assertEqual(missing["target_required_locale"], "en-ca")
+
+    def test_setup_is_offline_and_mapping_and_capture_resume_by_url(self):
+        from core.web_audit.workflow import handle_job
+
+        base = "https://fixture.invalid"
+        source, target = base + "/cs/", base + "/en/"
+        scope = {"run_id": "stages", "site_id": "fixture", "environment": "test",
+                 "allowed_hosts": ["fixture.invalid"], "primary_url": source,
+                 "content_languages": ["cs", "en"]}
+        profile = {"preflight": {"website_type": "presentation", "sitemaps": []},
+                   "scenarios": {"UX-LANG-02A": {"applicable": {
+                       "C1": {"operator": "eq", "expected": True},
+                   }}}, "finalize_report": True}
+
+        def response(_scope, url, kinds):
+            language, alternate, peer = ("cs", "en", target) if url == source else ("en", "cs", source)
+            html = (f'<html lang="{language}"><head><link rel="alternate" hreflang="{alternate}" href="{peer}">'
+                    f'</head><main>{language}</main></html>').encode()
+            return {kind: (html if kind == "html" else json.dumps(
+                {"status": 200, "final_url": url, "headers": {"content-type": "text/html"}},
+            ).encode()) for kind in kinds}
+
+        def retry(queue, job):
+            queue.db.execute("UPDATE job SET lease_until=0 WHERE id=?", (job["id"],))
+            self.assertTrue(queue.recover(job["id"], job["token"], stopped=True, safe_to_retry=True))
+            queue.db.execute("UPDATE job SET ready_at=0 WHERE id=?", (job["id"],))
+            return queue.claim("replacement")
+
+        with TemporaryDirectory() as root, Coordinator() as queue:
+            plan = enqueue_profile(queue, scope, profile, artifact_root=root)
+            profile["preflight"]["website_type"] = "modified-after-enqueue"
+            with patch("core.web_audit.profile.http_collect", side_effect=AssertionError("setup must stay offline")):
+                self.assertTrue(handle_job(queue, queue.claim("setup"), artifact_root=root, collect=None))
+            self.assertEqual(queue.task_item_progress(plan["setup_job_id"]),
+                             {"total": 5, "completed": 5, "pending": 0})
+            saved = json.loads(queue.get_job(plan["setup_job_id"])["artifact"])
+            configuration_ref = saved["configuration_ref"]
+            self.assertEqual(json.loads(read_blob(root, configuration_ref))["profile"]["preflight"]["website_type"],
+                             "presentation")
+            self.assertIsNone(queue.get_job(plan["plan_job_id"]))
+
+            mapping = queue.claim("map")
+            with patch("core.web_audit.profile.http_collect", side_effect=[
+                response(scope, source, ("html", "http")), RuntimeError("interrupted map"),
+            ]):
+                with self.assertRaisesRegex(RuntimeError, "interrupted map"):
+                    handle_job(queue, mapping, artifact_root=root, collect=None)
+            self.assertEqual(queue.task_item_progress(mapping["id"])["completed"], 1)
+            mapping = retry(queue, mapping)
+            with patch("core.web_audit.profile.http_collect", side_effect=response) as fetch:
+                self.assertTrue(handle_job(queue, mapping, artifact_root=root, collect=None))
+            self.assertEqual([call.args[1] for call in fetch.call_args_list], [target])
+            self.assertTrue(handle_job(queue, queue.claim("plan"), artifact_root=root, collect=None))
+            saved_plan = json.loads(queue.get_job(plan["plan_job_id"])["artifact"])
+            self.assertEqual(saved_plan["configuration_ref"], configuration_ref)
+            self.assertEqual(json.loads(read_blob(root, saved_plan["setup_ref"]))["configuration_ref"],
+                             configuration_ref)
+
+            capture = queue.claim("capture")
+            calls = []
+
+            def interrupted_capture(scope, url, _browser_profile, kinds):
+                calls.append((url, kinds))
+                if len(calls) == 2:
+                    raise RuntimeError("interrupted capture")
+                return response(scope, url, kinds)
+
+            with self.assertRaisesRegex(RuntimeError, "interrupted capture"):
+                handle_job(queue, capture, artifact_root=root, collect=interrupted_capture)
+            self.assertEqual(queue.task_item_progress(capture["id"])["completed"], 1)
+            capture = retry(queue, capture)
+
+            def finish_capture(scope, url, _browser_profile, kinds):
+                calls.append((url, kinds))
+                return response(scope, url, kinds)
+
+            self.assertTrue(handle_job(queue, capture, artifact_root=root, collect=finish_capture))
+            self.assertEqual(calls, [(source, ["http"]), (target, ["http"]), (target, ["http"])])
+            snapshot = read_snapshot(queue, capture["id"])
+            self.assertEqual(snapshot["scope"]["configuration_ref"], configuration_ref)
+            self.assertEqual(len(snapshot["artifacts"]), 4)
+            while job := queue.claim("finish"):
+                self.assertTrue(handle_job(queue, job, artifact_root=root, collect=None))
+            self.assertEqual(catalogue_results(queue, plan["jobs"])["UX-LANG-02A"]["verdict"], "SPLNĚNO")
+            self.assertEqual(queue.get_job(saved_plan["report_job_id"])["verdict"], "SPLNĚNO")
