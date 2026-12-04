@@ -134,7 +134,7 @@ class PreflightTests(TestCase):
                 self.assertTrue(outcomes["UX-LANG-02C"]["items"]["total"])
 
 
-    def test_missing_dom_does_not_stop_html_and_report_error_is_announced(self):
+    def test_missing_dom_does_not_stop_html_and_report_error_prevents_end_notification(self):
         with site() as (base, port), TemporaryDirectory() as root, Coordinator() as queue:
             scope = {"run_id": "missing", "site_id": "fixture", "environment": "test",
                      "allowed_hosts": ["127.0.0.1"], "allowed_ports": [port],
@@ -162,7 +162,12 @@ class PreflightTests(TestCase):
                 while job := queue.claim("worker"):
                     self.assertTrue(handle(queue, job))
             calls = sender.call_args_list
-            self.assertEqual([call.args[1] for call in calls], ["START", "ERROR"])
+            self.assertEqual([call.args[1] for call in calls], ["START"])
+            notification = queue.get_job(f"{scope['run_id']}-web-notify-end")
+            self.assertEqual(notification["verdict"], "NEOVĚŘENO")
+            outcome = json.loads(notification["artifact"])
+            self.assertFalse(outcome["sent"])
+            self.assertEqual(outcome["reason"], "report_not_saved")
             completed = json.loads(queue.get_job(run["setup_job_id"])["artifact"])
             run = {**run, **completed}
             snapshot = read_snapshot(queue, run["capture_id"])

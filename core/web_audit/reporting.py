@@ -127,10 +127,13 @@ def notify_run(queue, job, payload, send=None):
             if report.get("status") == "report_saved":
                 path = report["path"]
             else:
-                status = "ERROR"
-                summary["report"] = report.get("reason", "report_not_saved")
+                return queue.finish(job["id"], job["token"], {
+                    "status": "ERROR", "sent": False, "reason": "report_not_saved",
+                    "report_job_id": payload["report_id"],
+                }, verdict="NEOVĚŘENO")
     result = send(payload["run_id"], status, summary, path)
+    sent = result.get("sent") is True
     # Provider error messages can include a URL containing credentials.
     return queue.finish(job["id"], job["token"], {
-        "status": status, "sent": bool(result.get("sent")), "reason": result.get("reason"),
-    }, verdict="SPLNĚNO")
+        "status": status, "sent": sent, "reason": result.get("reason"),
+    }, verdict="SPLNĚNO" if sent else "NEOVĚŘENO")

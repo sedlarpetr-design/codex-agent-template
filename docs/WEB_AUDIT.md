@@ -470,9 +470,12 @@ jazyka nastav v očekávání příslušné interakce `auto_locale`.
 
 Při `notify: true` koordinátor zařadí oznámení startu před mapování.
 Existující notifier čte nastavení kanálů z prostředí. Přepínač
-`finalize_report` určuje tvorbu reportu. Závěrečné oznámení čeká na
-výsledek zápisu, pokud je report povolený. Interní přejímka používá
-simulovaný notifier.
+`finalize_report` určuje tvorbu reportu. Pokud je report povolený,
+závěrečné oznámení se odešle až po jeho úspěšném zápisu. Chyba zápisu
+ukončí úlohu oznámení jako `NEOVĚŘENO` s důvodem `report_not_saved`.
+Při pokusu o doručení dostane oznámení `SPLNĚNO`, pokud jej přijal
+alespoň jeden kanál. Výsledek bez doručení se uloží jako `NEOVĚŘENO`
+se stavem `sent: false`. Interní přejímka používá simulovaný notifier.
 
 ```powershell
 python -X utf8 -m unittest discover -s testing/tests -p test_web_preflight.py -v
