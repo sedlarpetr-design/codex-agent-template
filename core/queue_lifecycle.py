@@ -18,6 +18,7 @@ import time
 from uuid import uuid4
 
 from .coordinator import Coordinator
+from .job_errors import RecoverableJobError
 
 
 LEASE_SECONDS = 300
@@ -125,7 +126,16 @@ def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int
         def run_job(job: dict) -> None:
             try:
                 with Coordinator(str(database)) as connection, _keep_lease(database, job):
-                    handler(connection, job)
+                    try:
+                        handler(connection, job)
+                    except RecoverableJobError as error:
+                        artifact = {
+                            "status": "job_error", "severity": "warning", "reason": error.code,
+                            "retry_class": "technical" if retry_safe and error.retryable else "none",
+                        }
+                        if not connection.finish(job["id"], job["token"], artifact, verdict="NEOVĚŘENO"):
+                            raise RuntimeError(f"Could not record error for job {job['id']}") from error
+                        LOG.warning("Job %s reported %s", job["id"], error.code)
                     stored = connection.get_job(job["id"])
                     if stored and stored["state"] == "running" and stored["token"] == job["token"]:
                         # Let the lease expire when the outcome is unknown.

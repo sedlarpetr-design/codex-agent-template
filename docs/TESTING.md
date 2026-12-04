@@ -229,6 +229,14 @@ python -m core.queue_lifecycle --database data/hot.db --handler project_worker:h
 python -m core.queue_lifecycle --database data/hot.db --handler project_worker:handle drain
 ```
 
+Handlery všech rolí mohou označit očekávanou chybu jedné úlohy pomocí
+`core.job_errors.RecoverableJobError` se stabilním kódem důvodu. Fronta
+uloží varování a pokračuje nezávislými úlohami. Opakování použije
+standardní technický rozpočet fronty pouze s `retryable=True` a při
+spuštění schváleného idempotentního handleru s `--retry-safe`.
+Neočekávaná výjimka dál přeruší zpracování a zachová obnovu přes lease.
+
+
 Vstup `enqueue` přijímá objekt s argumenty `Coordinator.enqueue`. Nejprve
 uloží úlohu a potom spustí koordinátor na pozadí. Pokud start selže, vypíše
 ID už uložené úlohy. Neposílej tutéž úlohu znovu. Spusť příkaz `drain`.
