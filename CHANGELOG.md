@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.9.0
 
 - Split offline Web Tester setup, resumable site discovery, capture planning, and shared evidence collection into separate queue jobs.
 - Pin validated configuration and checkpoint setup, sitemap traversal, URL discovery, and evidence capture so interrupted work can resume.
