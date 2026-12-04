@@ -118,9 +118,14 @@ def notify_run(queue, job, payload, send=None):
         ]
         status = "INCOMPLETE" if incomplete else "DONE"
         summary["scenarios"] = len(outcomes)
-        if payload.get("setup_id") and queue.get_job(payload["setup_id"])["verdict"] != "SPLNĚNO":
-            status = "ERROR"
-            summary["setup"] = "setup_failed"
+        if payload.get("setup_id"):
+            setup = queue.get_job(payload["setup_id"])
+            if setup["verdict"] != "SPLNĚNO":
+                status = "ERROR"
+                summary["setup"] = "setup_failed"
+                details = json.loads(setup.get("artifact") or "{}")
+                summary.update({key: details[key] for key in ("reason", "error_count", "error_limit", "last_reason")
+                                if key in details})
         if payload["report_id"]:
             row = queue.get_job(payload["report_id"])
             report = json.loads(row["artifact"]) if row.get("artifact") else {}

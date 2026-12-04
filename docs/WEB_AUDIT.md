@@ -468,6 +468,13 @@ kterou web nedeklaruje, může doložit nezávislé projektové mapování.
 Objednané regionální varianty určuje projekt. Pro automatickou volbu
 jazyka nastav v očekávání příslušné interakce `auto_locale`.
 
+Při mapování se chyba načtení, chybějící HTML, odmítnutí HTML parserem,
+HTTP 429 nebo HTTP 5xx eviduje u URL. Mapování pokračuje další URL.
+Soubor s jiným typem obsahu má informativní záznam a do počtu chyb se
+nezapočítává. Volitelný `preflight.mapping_error_limit` (celé číslo od 2)
+ukončí setup při dosažení zadaného počtu chyb. Při zapnutém oznámení
+dostane příjemce počet, limit a poslední důvod. Výchozí nastavení limit nemá.
+
 Při `notify: true` koordinátor zařadí oznámení startu před mapování.
 Existující notifier čte nastavení kanálů z prostředí. Přepínač
 `finalize_report` určuje tvorbu reportu. Pokud je report povolený,

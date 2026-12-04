@@ -200,6 +200,26 @@ class PreflightTests(TestCase):
             self.assertIsNone(sender.call_args.args[3])
             self.assertEqual(queue.get_job(run["setup_job_id"])["verdict"], "NEOVĚŘENO")
 
+    def test_mapping_error_limit_is_reported_in_end_notification(self):
+        from core.web_audit.discovery import MappingErrorLimit
+
+        with TemporaryDirectory() as root, Coordinator() as queue:
+            scope = {"run_id": "mapping-error-limit"}
+            config = {"preflight": {}, "scenarios": {"UX-LANG-02A": {}}, "notify": True}
+            run = enqueue_profile(queue, scope, config, artifact_root=root)
+            with patch.dict("os.environ", {"CODEX_WEB_AUDIT_ARTIFACTS": root}), patch(
+                "core.web_audit.profile.prepare",
+                side_effect=MappingErrorLimit(2, 2, "html_parser_rejected"),
+            ), patch("notifier.send_run_notification", return_value={"sent": True}) as sender:
+                while job := queue.claim("worker"):
+                    self.assertTrue(handle(queue, job))
+            self.assertEqual([call.args[1] for call in sender.call_args_list], ["START", "ERROR"])
+            self.assertEqual(sender.call_args.args[2], {
+                "scenarios": 0, "setup": "setup_failed", "reason": "MappingErrorLimit",
+                "error_count": 2, "error_limit": 2, "last_reason": "html_parser_rejected",
+            })
+            self.assertEqual(queue.get_job(run["setup_job_id"])["verdict"], "NEOVĚŘENO")
+
     def test_auto_language_uses_explicit_preferences(self):
         from core.web_audit.journeys import language_switch
 

@@ -4,6 +4,7 @@
 
 - Web Tester sends a terminal error notification when setup or report writing fails.
 - Site discovery records non-HTML or rejected responses as gaps and continues mapping.
+- Preflight supports a configurable mapping error limit and includes its cause in the terminal notification.
 
 ## 2.8.1
 

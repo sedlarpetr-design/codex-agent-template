@@ -46,6 +46,8 @@ def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=N
 
 
 def run_setup(queue, job, payload, artifact_root):
+    from .discovery import MappingErrorLimit
+
     scope, profile = payload["scope"], payload["profile"]
     try:
         checkpoint = next(iter(queue.task_items(job["id"])), None)
@@ -62,8 +64,10 @@ def run_setup(queue, job, payload, artifact_root):
     except (OSError, ValueError, TypeError, KeyError) as error:
         if profile.get("notify"):
             enqueue_notification(queue, scope["run_id"], "end", setup_id=job["id"])
+        details = error.details if isinstance(error, MappingErrorLimit) else {}
         return queue.finish(job["id"], job["token"], {"status": "setup_failed",
-                            "reason": type(error).__name__, "retry_class": "none"}, verdict="NEOVĚŘENO")
+                            "reason": type(error).__name__, "retry_class": "none",
+                            **details}, verdict="NEOVĚŘENO")
     return queue.finish(job["id"], job["token"], result, verdict="SPLNĚNO")
 
 
