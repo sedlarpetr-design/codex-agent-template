@@ -2,6 +2,8 @@
 
 ## 2.8.1
 
+- Suppress end notifications after a failed report write and mark undelivered notifications as unverified.
+
 - Add optional field-level translation verdicts and ID-checked batched model requests.
 - Retry SQLite write transaction acquisition when the database is temporarily busy or locked.
 - Report language-check applicability, missing configuration or evidence, and skipped dependencies separately.

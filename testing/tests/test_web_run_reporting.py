@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from core.coordinator import Coordinator
 from core.web_audit.profile import enqueue_profile
-from core.web_audit.reporting import synthesize_saved_report
+from core.web_audit.reporting import enqueue_notification, notify_run, synthesize_saved_report
 from core.web_audit.workflow import catalogue_results, handle_job
 
 
@@ -62,3 +62,21 @@ class WebRunReportingTests(TestCase):
             self.assertEqual(result["verdict"], "NEOVĚŘENO")
             self.assertEqual(json.loads(result["artifact"])["status"], "report_write_failed")
             self.assertIsNone(queue.claim("fixture"))
+
+    def test_delivery_attempt_without_success_is_unverified(self):
+        for sent in (False, True):
+            with self.subTest(sent=sent), Coordinator() as queue:
+                identity = enqueue_notification(queue, "fixture", "start")
+                job = queue.claim("fixture")
+                payload = json.loads(job["payload"])
+                reason = "ok" if sent else "all_channels_failed"
+
+                def send(_run_id, status, _summary, _path):
+                    self.assertEqual(status, "START")
+                    return {"sent": sent, "reason": reason}
+
+                self.assertTrue(notify_run(queue, job, payload, send))
+                result = queue.get_job(identity)
+                self.assertEqual(result["verdict"], "SPLNĚNO" if sent else "NEOVĚŘENO")
+                self.assertEqual(json.loads(result["artifact"])["sent"], sent)
+                self.assertIsNone(queue.claim("fixture"))
