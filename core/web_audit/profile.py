@@ -46,6 +46,8 @@ def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=N
 
 
 def run_setup(queue, job, payload, artifact_root):
+    from core.job_errors import RecoverableJobError
+
     from .discovery import MappingErrorLimit
 
     scope, profile = payload["scope"], payload["profile"]
@@ -65,9 +67,12 @@ def run_setup(queue, job, payload, artifact_root):
         if profile.get("notify"):
             enqueue_notification(queue, scope["run_id"], "end", setup_id=job["id"])
         details = error.details if isinstance(error, MappingErrorLimit) else {}
-        return queue.finish(job["id"], job["token"], {"status": "setup_failed",
-                            "reason": type(error).__name__, "retry_class": "none",
-                            **details}, verdict="NEOVĚŘENO")
+        code = "mapping_error_limit" if isinstance(error, MappingErrorLimit) else "setup_failed"
+        return queue.record_job_error(
+            job["id"], job["token"], RecoverableJobError(code, severity="critical"),
+            notify=False, artifact_status="setup_failed",
+            details={"reason": type(error).__name__, **details},
+        )
     return queue.finish(job["id"], job["token"], result, verdict="SPLNĚNO")
 
 

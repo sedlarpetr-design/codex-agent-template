@@ -1,6 +1,7 @@
 """Deterministic SQLite queue and workflow state machine with Dual-SQLite support."""
 from collections import Counter
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -9,6 +10,7 @@ from typing import Any, Iterable
 from uuid import uuid4
 
 from .envelopes import ResultEnvelope, VERDICTS
+from .job_errors import RecoverableJobError
 from .storage import DualSqliteStorage, StorageConfig, apply_schema, upgrade_evidence_key, uuid7
 
 SCHEMA = """
@@ -923,6 +925,57 @@ class Coordinator:
                 self._propagate_blocked(job_id)
             return True
 
+    def record_job_error(
+        self, job_id, token, error: RecoverableJobError, *, retry_safe=False,
+        notify=True, artifact_status="job_error", details=None,
+    ):
+        """Settle a classified failure and enqueue its notification atomically."""
+        with self._transaction():
+            now = time.time()
+            row = self.db.execute(
+                "SELECT * FROM job WHERE id=? AND token=? AND state='running' AND lease_until>?",
+                (job_id, token, now),
+            ).fetchone()
+            if row is None:
+                return False
+            kind = json.loads(row["payload"]).get("kind")
+            delivery = kind in {"job_error_notification", "web_notification"}
+            retry = not delivery and retry_safe and error.retryable and self._retry_allowed(row, "technical")
+            terminal = not retry
+            error_record = {
+                "code": error.code, "severity": error.severity, "reason": error.code,
+                "job_id": job_id, "task_id": row["task"], "role": row["role"],
+                "attempt": row["attempt"], "max_attempts": row["max_attempts"],
+                "terminal": terminal,
+                "retry_exhausted": terminal and error.retryable and retry_safe and not delivery,
+            }
+            artifact = {**(details or {}), "status": artifact_status, "job_error": error_record,
+                        "execution_status": "CHYBA ÚLOHY" if terminal else "OPAKOVÁNÍ",
+                        "retry_class": "technical" if retry else "none"}
+            if delivery:
+                artifact["delivery_status"] = "unknown"
+            self.db.execute(
+                """UPDATE job SET state=?, verdict=NULL, artifact=?, feedback=?, ready_at=?,
+                                  same_attempt=0, token=NULL, lease_until=NULL, worker=NULL, updated_at=?
+                   WHERE id=?""",
+                ("pending" if retry else "blocked", _json(artifact), _json({"reason": error.code}),
+                 now + min(60, 2 ** min(row["attempt"], 6)) if retry else 0, now, job_id),
+            )
+            self._event(row, "job_error", error_record)
+            if retry:
+                self._event(row, "retry_scheduled", {"retry_class": "technical"})
+                return True
+            self._propagate_blocked(job_id)
+            if notify and not delivery:
+                notification_id = "job-error-notify-" + sha256(job_id.encode()).hexdigest()
+                self._insert_job(
+                    id=notification_id, task=notification_id, role="koordinator",
+                    phase="finalize", resource="verify_cpu", domain=row["domain"],
+                    depends_on=[(job_id, False)], max_attempts=1,
+                    payload={"kind": "job_error_notification", "failure": error_record},
+                )
+            return True
+
     def _propagate_blocked(self, predecessor: str) -> None:
         now = time.time()
         dependents = self.db.execute(
@@ -959,8 +1012,15 @@ class Coordinator:
             ).fetchone()
             if row is None:
                 return False
-            retry = safe_to_retry and self._retry_allowed(row, "technical")
+            kind = json.loads(row["payload"]).get("kind")
+            delivery = kind in {"job_error_notification", "web_notification"}
+            retry = not delivery and safe_to_retry and self._retry_allowed(row, "technical")
             state = "pending" if retry else "blocked"
+            if delivery:
+                self.db.execute("UPDATE job SET artifact=? WHERE id=?", (
+                    _json({"status": "notification_outcome_unknown", "delivery_status": "unknown",
+                           "reason": "interrupted_delivery"}), job_id,
+                ))
             self.db.execute(
                 """UPDATE job SET state=?,verdict=?,ready_at=?,same_attempt=0,
                                   token=NULL,lease_until=NULL,worker=NULL,feedback=?,updated_at=?

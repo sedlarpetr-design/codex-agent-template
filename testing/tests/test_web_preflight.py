@@ -198,7 +198,7 @@ class PreflightTests(TestCase):
             self.assertEqual([call.args[1] for call in sender.call_args_list], ["START", "ERROR"])
             self.assertEqual(sender.call_args.args[2]["setup"], "setup_failed")
             self.assertIsNone(sender.call_args.args[3])
-            self.assertEqual(queue.get_job(run["setup_job_id"])["verdict"], "NEOVĚŘENO")
+            self.assertIsNone(queue.get_job(run["setup_job_id"])["verdict"])
 
     def test_mapping_error_limit_is_reported_in_end_notification(self):
         from core.web_audit.discovery import MappingErrorLimit
@@ -214,11 +214,15 @@ class PreflightTests(TestCase):
                 while job := queue.claim("worker"):
                     self.assertTrue(handle(queue, job))
             self.assertEqual([call.args[1] for call in sender.call_args_list], ["START", "ERROR"])
-            self.assertEqual(sender.call_args.args[2], {
-                "scenarios": 0, "setup": "setup_failed", "reason": "MappingErrorLimit",
-                "error_count": 2, "error_limit": 2, "last_reason": "html_parser_rejected",
-            })
-            self.assertEqual(queue.get_job(run["setup_job_id"])["verdict"], "NEOVĚŘENO")
+            summary = sender.call_args.args[2]
+            self.assertEqual(
+                {key: summary[key] for key in ("scenarios", "setup", "code", "error_count", "error_limit", "last_reason")},
+                {"scenarios": 0, "setup": "setup_failed", "code": "mapping_error_limit",
+                 "error_count": 2, "error_limit": 2, "last_reason": "html_parser_rejected"},
+            )
+            self.assertEqual(summary["job_id"], run["setup_job_id"])
+            self.assertEqual(summary["role"], "koordinator")
+            self.assertIsNone(queue.get_job(run["setup_job_id"])["verdict"])
 
     def test_auto_language_uses_explicit_preferences(self):
         from core.web_audit.journeys import language_switch

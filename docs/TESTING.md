@@ -278,3 +278,24 @@ včetně metadat a uložených otisků důkazů. Teprve poté se odstraní zdroj
 záznamy. Externí soubory důkazů tento přesun nepřemisťuje. Při výpadku před
 smazáním může existovat ověřitelná kopie v obou databázích. Opakování
 stejnou kopii použije a při rozporu zachová zdroj v hot.db.
+
+### Technická chyba úlohy a oznámení
+
+Handler libovolné role může vyvolat `RecoverableJobError` se stabilním kódem.
+Dočasná chyba se opakuje jen při `retryable=True`, certifikovaném
+`--retry-safe` a dostupném rozpočtu dané úlohy. Kritická chyba
+(`severity="critical"`) úlohu uzavře hned. Fronta nemění číselník SQLite:
+technickou chybu ukládá jako `state=blocked`, `verdict=null` a artefakt
+s `execution_status="CHYBA ÚLOHY"` a detaily `job_error`. Čtečky mají tento
+stav zobrazit odděleně od výsledku kontroly. Starší artefakty se nepřevádějí.
+Závislé úlohy postupují podle stávajících pravidel a nezávislé běží dál.
+
+Terminální chyba a zadání oznámení se u běžné úlohy uloží ve stejné
+transakci. Oznámení má stabilní ID odvozené od původní úlohy a vlastní
+artefakt doručení. Používá stávající nastavení kanálů notifieru a při
+vypnutém doručování eviduje `disabled`. Oznámení má jediný automatický pokus.
+Pokud pracovník skončí mezi pokusem o odeslání a potvrzením do SQLite,
+obnova uloží `notification_outcome_unknown` a zprávu automaticky neodešle
+znovu. Před případným ručním odesláním je třeba ověřit skutečné doručení.
+Selhání oznámení nezakládá další oznámení. Neočekávaná výjimka nebo chyba
+SQLite dál přeruší zpracování podle dosavadního postupu obnovy.

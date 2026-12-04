@@ -135,11 +135,11 @@ class QueueLifecycleTests(TestCase):
         with Coordinator(self.database) as queue:
             failed = queue.get_job("broken")
             self.assertEqual(failed["state"], "blocked")
-            self.assertEqual(failed["verdict"], "NEOVĚŘENO")
-            self.assertEqual(json.loads(failed["artifact"]), {
-                "status": "job_error", "severity": "warning",
-                "reason": "fixture_unavailable", "retry_class": "none",
-            })
+            self.assertIsNone(failed["verdict"])
+            artifact = json.loads(failed["artifact"])
+            self.assertEqual(artifact["execution_status"], "CHYBA ÚLOHY")
+            self.assertEqual(artifact["job_error"]["code"], "fixture_unavailable")
+            self.assertEqual(artifact["job_error"]["role"], broken["role"])
             self.assertEqual(queue.get_job("healthy")["verdict"], "SPLNĚNO")
 
     def test_enqueue_wakes_and_competing_drain_waits_for_single_instance(self):

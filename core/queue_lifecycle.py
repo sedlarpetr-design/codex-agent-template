@@ -127,13 +127,15 @@ def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int
             try:
                 with Coordinator(str(database)) as connection, _keep_lease(database, job):
                     try:
-                        handler(connection, job)
+                        payload = json.loads(job["payload"])
+                        if payload.get("kind") == "job_error_notification":
+                            from .job_errors import notify_job_error
+
+                            notify_job_error(connection, job, payload["failure"])
+                        else:
+                            handler(connection, job)
                     except RecoverableJobError as error:
-                        artifact = {
-                            "status": "job_error", "severity": "warning", "reason": error.code,
-                            "retry_class": "technical" if retry_safe and error.retryable else "none",
-                        }
-                        if not connection.finish(job["id"], job["token"], artifact, verdict="NEOVĚŘENO"):
+                        if not connection.record_job_error(job["id"], job["token"], error, retry_safe=retry_safe):
                             raise RuntimeError(f"Could not record error for job {job['id']}") from error
                         LOG.warning("Job %s reported %s", job["id"], error.code)
                     stored = connection.get_job(job["id"])

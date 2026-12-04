@@ -489,3 +489,15 @@ se stavem `sent: false`. Interní přejímka používá simulovaný notifier.
 python -X utf8 -m unittest discover -s testing/tests -p test_web_preflight.py -v
 python -X utf8 -m unittest discover -s testing/tests -q
 ```
+
+### Technické chyby a závěrečné oznámení
+
+Technickou chybu scénáře vykazuje výstup katalogu a report pomocí
+`execution_status` a `job_error`. Při terminální chybě není verdikt
+kontroly vyplněn. Stav `CHYBA ÚLOHY` se nezapočítává jako nález na webu.
+
+Pokud projekt zapnul oznámení, chyba setupu nebo zápisu reportu vytvoří
+jedno závěrečné hlášení `ERROR` bez přílohy. Má přednost před úspěšným
+shrnutím a obsahuje diagnostiku úlohy. Závěrečný report při úspěchu
+zůstává podmíněný skutečným zápisem. Stav doručení eviduje samostatná
+úloha oznámení.
