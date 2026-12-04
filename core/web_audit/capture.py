@@ -96,16 +96,29 @@ def _reusable(row, scope, item, kind, now):
 
 
 def collect_snapshot(root, scope, requirements, collect, prior=(), *, now=None,
-                     max_artifact_bytes=2_000_000):
+                     max_artifact_bytes=2_000_000, checkpoint=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None or max_artifact_bytes < 1:
         raise ValueError("Capture requires an aware clock and a positive artifact limit")
-    prior = tuple(prior)
+    prior_by_page = {}
+    for previous in prior:
+        prior_by_page.setdefault((previous.get("url"), previous.get("profile")), []).append(previous)
     records, gaps = [], []
-    for item in plan(requirements, scope):
+    requests = plan(requirements, scope)
+    for item in requests:
+        compatible = prior_by_page.get((item["url"], item["profile"]), ())
+        if checkpoint is not None:
+            def capture_item():
+                return collect_snapshot(root, scope, [item], collect, compatible, now=now,
+                                        max_artifact_bytes=max_artifact_bytes)
+
+            saved = checkpoint("capture", item, capture_item)
+            records.extend(saved["artifacts"])
+            gaps.extend(saved["gaps"])
+            continue
         reuse = {}
         for kind in item["kinds"]:
-            for row in prior:
+            for row in compatible:
                 if _reusable(row, scope, item, kind, now):
                     try:
                         data = read_blob(root, row["sha256"])
@@ -145,7 +158,7 @@ def collect_snapshot(root, scope, requirements, collect, prior=(), *, now=None,
                 "kind": kind, "collection_id": collection_id, "sha256": put_blob(root, data),
             })
     manifest = {"schema_version": 1, "scope": scope, "published_at": now.isoformat(),
-                "requested": plan(requirements, scope), "artifacts": records, "gaps": gaps}
+                "requested": requests, "artifacts": records, "gaps": gaps}
     return {**manifest, "snapshot_ref": snapshot_ref(manifest)}
 
 

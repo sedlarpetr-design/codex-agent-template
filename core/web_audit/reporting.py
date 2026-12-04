@@ -90,11 +90,16 @@ def synthesize_saved_report(queue, report_job_id, artifact_root, generate):
     return deliverable_or_fallback(generate, approved, gaps)
 
 
-def enqueue_notification(queue, run_id, stage, *, jobs=None, report_id=None, setup_id=None):
+def enqueue_notification(queue, run_id, stage, *, jobs=None, report_id=None, setup_id=None, failure_stage=None, capture_id=None):
     identity = f"{run_id}-web-notify-{stage}"
     refs = [report_id] if report_id else [*list((jobs or {}).values()), *([setup_id] if setup_id else [])]
     payload = {"kind": "web_notification", "run_id": run_id, "stage": stage,
                "jobs": jobs or {}, "report_id": report_id, "setup_id": setup_id}
+    if failure_stage is not None:
+        payload["failure_stage"] = failure_stage
+    if capture_id is not None:
+        payload["capture_id"] = capture_id
+        refs = list(dict.fromkeys([*refs, capture_id]))
     try:
         queue.enqueue(id=identity, task=identity, role="koordinator", resource="verify_cpu", phase="finalize",
                       domain="web_tester", depends_on=[(ref, False) for ref in refs], max_attempts=1,
@@ -125,10 +130,18 @@ def notify_run(queue, job, payload, send=None):
             setup = queue.get_job(payload["setup_id"])
             if setup["verdict"] != "SPLNĚNO":
                 status = "ERROR"
-                summary["setup"] = "setup_failed"
+                stage = payload.get("failure_stage", "setup")
+                summary[stage] = f"{stage}_failed"
                 details = json.loads(setup.get("artifact") or "{}")
                 summary.update({key: details[key] for key in ("reason", "error_count", "error_limit", "last_reason")
                                 if key in details})
+                summary.update(details.get("job_error", {}))
+        if payload.get("capture_id"):
+            capture = queue.get_job(payload["capture_id"])
+            if capture["verdict"] != "SPLNĚNO":
+                status = "ERROR"
+                summary["capture"] = "capture_failed"
+                details = json.loads(capture.get("artifact") or "{}")
                 summary.update(details.get("job_error", {}))
         if payload["report_id"]:
             row = queue.get_job(payload["report_id"])

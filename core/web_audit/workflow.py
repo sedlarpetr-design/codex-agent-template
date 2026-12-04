@@ -502,6 +502,10 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
         from .profile import run_setup
 
         return run_setup(queue, job, payload, artifact_root)
+    if payload["kind"] in {"web_discovery", "web_capture_plan"}:
+        from .profile import run_preflight_stage
+
+        return run_preflight_stage(queue, job, payload, artifact_root)
     if payload["kind"] == "web_notification":
         return notify_run(queue, job, payload, notify)
     if payload["kind"] == "web_report":
@@ -518,11 +522,30 @@ def handle_job(queue, job, *, artifact_root, collect, observe=None, review=None,
                 prior.extend(read_snapshot(queue, identity)["artifacts"])
             except ValueError:
                 continue
-        capture = keep_lease(queue, job, collect)
-        manifest = collect_snapshot(
-            Path(artifact_root), payload["scope"], payload["requirements"],
-            lambda url, profile, kinds: capture(payload["scope"], url, profile, kinds), prior,
-        )
+        scope = payload["scope"]
+        checkpoint = None
+        observed_map_ref = scope.get("observed_map_ref")
+        try:
+            if observed_map_ref:
+                from .checkpoints import stage_checkpoint
+
+                observed = json.loads(read_blob(artifact_root, observed_map_ref))
+                prior.extend(observed["artifacts"])
+                checkpoint = stage_checkpoint(queue, job)
+            capture = keep_lease(queue, job, collect)
+            manifest = collect_snapshot(
+                Path(artifact_root), scope, payload["requirements"],
+                lambda url, profile, kinds: capture(scope, url, profile, kinds), prior, checkpoint=checkpoint,
+            )
+        except (OSError, ValueError, KeyError) as error:
+            if not observed_map_ref:
+                raise
+            from core.job_errors import RecoverableJobError
+
+            return queue.record_job_error(
+                job["id"], job["token"], RecoverableJobError("capture_failed", severity="critical"),
+                notify=False, artifact_status="capture_failed", details={"reason": type(error).__name__},
+            )
         # A snapshot is visible to dependents only through token-checked SQLite completion.
         return queue.finish(job["id"], job["token"], manifest, verdict="SPLNĚNO")
 
