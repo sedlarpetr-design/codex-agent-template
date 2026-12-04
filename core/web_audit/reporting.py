@@ -6,6 +6,8 @@ import sqlite3
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from core.job_errors import RecoverableJobError
+
 
 def enqueue_report(queue, run_id, jobs, *, setup_ref=None, capture_id=None):
     identity = f"{run_id}-web-report"
@@ -51,9 +53,10 @@ def write_report(queue, job, payload, artifact_root, catalogue_results):
             finally:
                 temporary.unlink(missing_ok=True)
     except OSError as error:
-        return queue.finish(job["id"], job["token"], {
-            "status": "report_write_failed", "reason": type(error).__name__,
-        }, verdict="NEOVĚŘENO")
+        return queue.record_job_error(
+            job["id"], job["token"], RecoverableJobError("report_write_failed", severity="critical"),
+            notify=False, artifact_status="report_write_failed", details={"reason": type(error).__name__},
+        )
     return queue.finish(job["id"], job["token"], {
         "status": "report_saved", "path": str(path.relative_to(artifact_root)), "sha256": report_hash,
     }, verdict="SPLNĚNO")
@@ -83,7 +86,7 @@ def synthesize_saved_report(queue, report_job_id, artifact_root, generate):
                              "result": outcome["result"],
                              "evidence": [{"ref": f"report://sha256/{artifact['sha256']}#{scenario_id}"}]})
         else:
-            gaps.append(f"{scenario_id}: {outcome['verdict'] or outcome['state']}")
+            gaps.append(f"{scenario_id}: {outcome.get('execution_status') or outcome['verdict'] or outcome['state']}")
     return deliverable_or_fallback(generate, approved, gaps)
 
 
@@ -118,22 +121,28 @@ def notify_run(queue, job, payload, send=None):
         ]
         status = "INCOMPLETE" if incomplete else "DONE"
         summary["scenarios"] = len(outcomes)
-        if payload.get("setup_id") and queue.get_job(payload["setup_id"])["verdict"] != "SPLNĚNO":
-            status = "ERROR"
-            summary["setup"] = "setup_failed"
+        if payload.get("setup_id"):
+            setup = queue.get_job(payload["setup_id"])
+            if setup["verdict"] != "SPLNĚNO":
+                status = "ERROR"
+                summary["setup"] = "setup_failed"
+                details = json.loads(setup.get("artifact") or "{}")
+                summary.update({key: details[key] for key in ("reason", "error_count", "error_limit", "last_reason")
+                                if key in details})
+                summary.update(details.get("job_error", {}))
         if payload["report_id"]:
             row = queue.get_job(payload["report_id"])
             report = json.loads(row["artifact"]) if row.get("artifact") else {}
             if report.get("status") == "report_saved":
                 path = report["path"]
             else:
-                return queue.finish(job["id"], job["token"], {
-                    "status": "ERROR", "sent": False, "reason": "report_not_saved",
-                    "report_job_id": payload["report_id"],
-                }, verdict="NEOVĚŘENO")
+                status = "ERROR"
+                summary["report"] = report.get("status", "report_not_saved")
+                summary.update(report.get("job_error", {}))
     result = send(payload["run_id"], status, summary, path)
     sent = result.get("sent") is True
     # Provider error messages can include a URL containing credentials.
     return queue.finish(job["id"], job["token"], {
-        "status": status, "sent": sent, "reason": result.get("reason"),
+        "status": status, "sent": sent, "reason": result.get("reason"), "summary": summary,
+        "delivery_status": "sent" if sent else "disabled" if result.get("reason") == "disabled" else "failed",
     }, verdict="SPLNĚNO" if sent else "NEOVĚŘENO")

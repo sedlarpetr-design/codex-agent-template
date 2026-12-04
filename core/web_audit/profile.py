@@ -46,31 +46,33 @@ def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=N
 
 
 def run_setup(queue, job, payload, artifact_root):
+    from core.job_errors import RecoverableJobError
+
+    from .discovery import MappingErrorLimit
+
     scope, profile = payload["scope"], payload["profile"]
-    checkpoint = next(iter(queue.task_items(job["id"])), None)
-    if checkpoint:
-        setup = json.loads(read_blob(artifact_root, checkpoint[1]["setup_ref"]))
-    else:
-        try:
+    try:
+        checkpoint = next(iter(queue.task_items(job["id"])), None)
+        if checkpoint:
+            setup = json.loads(read_blob(artifact_root, checkpoint[1]["setup_ref"]))
+        else:
             setup = prepare(artifact_root, scope, profile["preflight"],
                             fetch=keep_lease(queue, job, http_collect))
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            if profile.get("notify"):
-                enqueue_notification(queue, scope["run_id"], "end",
-                                     setup_id=job["id"])
-            return queue.finish(job["id"], job["token"], {"status": "setup_failed",
-                                "reason": type(error).__name__, "retry_class": "none"}, verdict="NEOVĚŘENO")
-        ref = save_setup(artifact_root, setup)
-        if not queue.seed_task_items(job["id"], job["token"], [("setup", {"setup_ref": ref})]):
-            return False
-    try:
+            ref = save_setup(artifact_root, setup)
+            if not queue.seed_task_items(job["id"], job["token"], [("setup", {"setup_ref": ref})]):
+                return False
         result = _enqueue_profile(queue, scope, profile, map_job_id=payload["map_job_id"],
                                   setup=setup, root=artifact_root, setup_id=job["id"])
     except (OSError, ValueError, TypeError, KeyError) as error:
         if profile.get("notify"):
             enqueue_notification(queue, scope["run_id"], "end", setup_id=job["id"])
-        return queue.finish(job["id"], job["token"], {"status": "setup_failed",
-                            "reason": type(error).__name__, "retry_class": "none"}, verdict="NEOVĚŘENO")
+        details = error.details if isinstance(error, MappingErrorLimit) else {}
+        code = "mapping_error_limit" if isinstance(error, MappingErrorLimit) else "setup_failed"
+        return queue.record_job_error(
+            job["id"], job["token"], RecoverableJobError(code, severity="critical"),
+            notify=False, artifact_status="setup_failed",
+            details={"reason": type(error).__name__, **details},
+        )
     return queue.finish(job["id"], job["token"], result, verdict="SPLNĚNO")
 
 

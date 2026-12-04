@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from core.coordinator import Coordinator
+from core.job_errors import RecoverableJobError
 from core.web_audit.profile import enqueue_profile
 from core.web_audit.reporting import enqueue_notification, notify_run, synthesize_saved_report
 from core.web_audit.workflow import catalogue_results, handle_job
@@ -59,7 +60,7 @@ class WebRunReportingTests(TestCase):
                 job = queue.claim("fixture")
                 self.assertTrue(handle_job(queue, job, artifact_root=root, collect=None))
             result = queue.get_job(plan["report_job_id"])
-            self.assertEqual(result["verdict"], "NEOVĚŘENO")
+            self.assertIsNone(result["verdict"])
             self.assertEqual(json.loads(result["artifact"])["status"], "report_write_failed")
             self.assertIsNone(queue.claim("fixture"))
 
@@ -80,3 +81,23 @@ class WebRunReportingTests(TestCase):
                 self.assertEqual(result["verdict"], "SPLNĚNO" if sent else "NEOVĚŘENO")
                 self.assertEqual(json.loads(result["artifact"])["sent"], sent)
                 self.assertIsNone(queue.claim("fixture"))
+
+    def test_report_distinguishes_technical_errors_and_reads_legacy_artifacts(self):
+        with TemporaryDirectory() as root, Coordinator() as queue:
+            plan = self._plan(queue)
+            current = queue.claim("fixture")
+            self.assertTrue(queue.record_job_error(current["id"], current["token"],
+                                                   RecoverableJobError("fixture_io"), notify=False))
+            legacy = queue.claim("fixture")
+            self.assertTrue(queue.finish(legacy["id"], legacy["token"],
+                                         {"status": "job_error", "retry_class": "none"},
+                                         verdict="NEOVĚŘENO"))
+            finalizer = queue.claim("fixture")
+            self.assertTrue(handle_job(queue, finalizer, artifact_root=root, collect=None))
+            result = json.loads(queue.get_job(plan["report_job_id"])["artifact"])
+            outcomes = json.loads((Path(root) / result["path"]).read_text(encoding="utf-8"))["tests"]
+            self.assertIsNone(outcomes["SEO-TECH-06"]["verdict"])
+            self.assertEqual(outcomes["SEO-TECH-06"]["job_error"]["code"], "fixture_io")
+            self.assertEqual(outcomes["SEO-TECH-06"]["execution_status"], "CHYBA ÚLOHY")
+            self.assertEqual(outcomes["WEB-MEASURE-01"]["execution_status"], "CHYBA ÚLOHY")
+            self.assertEqual(outcomes["WEB-MEASURE-01"]["verdict"], "NEOVĚŘENO")

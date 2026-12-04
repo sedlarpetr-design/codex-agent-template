@@ -468,11 +468,19 @@ kterou web nedeklaruje, může doložit nezávislé projektové mapování.
 Objednané regionální varianty určuje projekt. Pro automatickou volbu
 jazyka nastav v očekávání příslušné interakce `auto_locale`.
 
+Při mapování se chyba načtení, chybějící HTML, odmítnutí HTML parserem,
+HTTP 429 nebo HTTP 5xx eviduje u URL. Mapování pokračuje další URL.
+Soubor s jiným typem obsahu má informativní záznam a do počtu chyb se
+nezapočítává. Volitelný `preflight.mapping_error_limit` (celé číslo od 2)
+ukončí setup při dosažení zadaného počtu chyb. Při zapnutém oznámení
+dostane příjemce počet, limit a poslední důvod. Výchozí nastavení limit nemá.
+
 Při `notify: true` koordinátor zařadí oznámení startu před mapování.
 Existující notifier čte nastavení kanálů z prostředí. Přepínač
 `finalize_report` určuje tvorbu reportu. Pokud je report povolený,
-závěrečné oznámení se odešle až po jeho úspěšném zápisu. Chyba zápisu
-ukončí úlohu oznámení jako `NEOVĚŘENO` s důvodem `report_not_saved`.
+běžné závěrečné oznámení se odešle až po jeho úspěšném zápisu.
+Pokud setup nebo zápis reportu skončí chybou, odešle se oznámení
+`ERROR` s důvodem a bez odkazu na report.
 Při pokusu o doručení dostane oznámení `SPLNĚNO`, pokud jej přijal
 alespoň jeden kanál. Výsledek bez doručení se uloží jako `NEOVĚŘENO`
 se stavem `sent: false`. Interní přejímka používá simulovaný notifier.
@@ -481,3 +489,15 @@ se stavem `sent: false`. Interní přejímka používá simulovaný notifier.
 python -X utf8 -m unittest discover -s testing/tests -p test_web_preflight.py -v
 python -X utf8 -m unittest discover -s testing/tests -q
 ```
+
+### Technické chyby a závěrečné oznámení
+
+Technickou chybu scénáře vykazuje výstup katalogu a report pomocí
+`execution_status` a `job_error`. Při terminální chybě není verdikt
+kontroly vyplněn. Stav `CHYBA ÚLOHY` se nezapočítává jako nález na webu.
+
+Pokud projekt zapnul oznámení, chyba setupu nebo zápisu reportu vytvoří
+jedno závěrečné hlášení `ERROR` bez přílohy. Má přednost před úspěšným
+shrnutím a obsahuje diagnostiku úlohy. Závěrečný report při úspěchu
+zůstává podmíněný skutečným zápisem. Stav doručení eviduje samostatná
+úloha oznámení.

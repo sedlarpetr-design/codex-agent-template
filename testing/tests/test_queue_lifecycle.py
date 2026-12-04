@@ -27,6 +27,10 @@ def handle(queue, job):
     marker.with_name(job["id"] + ".pid").write_text(str(os.getpid()), encoding="utf-8")
     with marker.open("a", encoding="utf-8") as output:
         output.write(job["id"] + "\\n")
+    if payload.get("recoverable_error"):
+        from core.job_errors import RecoverableJobError
+
+        raise RecoverableJobError("fixture_unavailable", retryable=True)
     if payload.get("hold") and job["attempt"] == 1:
         while not Path(payload["hold"]).exists():
             time.sleep(0.02)
@@ -119,6 +123,24 @@ class QueueLifecycleTests(TestCase):
             self.assertEqual([call.args[0] for call in wait.call_args_list], [0.05, 0.15, 0.4])
             blocker.rollback()
             self.assertEqual(queue.claim("fixture")["attempt"], 1)
+
+    def test_recoverable_handler_error_leaves_independent_jobs_running(self):
+        broken = self.job("broken")
+        broken["payload"]["recoverable_error"] = True
+        healthy = {**self.job("healthy"), "role": "verifier"}
+        with Coordinator(self.database) as queue:
+            queue.enqueue(**broken)
+            queue.enqueue(**healthy)
+        self.assertEqual(self.start_drain().wait(timeout=10), 0)
+        with Coordinator(self.database) as queue:
+            failed = queue.get_job("broken")
+            self.assertEqual(failed["state"], "blocked")
+            self.assertIsNone(failed["verdict"])
+            artifact = json.loads(failed["artifact"])
+            self.assertEqual(artifact["execution_status"], "CHYBA ÚLOHY")
+            self.assertEqual(artifact["job_error"]["code"], "fixture_unavailable")
+            self.assertEqual(artifact["job_error"]["role"], broken["role"])
+            self.assertEqual(queue.get_job("healthy")["verdict"], "SPLNĚNO")
 
     def test_enqueue_wakes_and_competing_drain_waits_for_single_instance(self):
         self.addCleanup(self.release.touch)

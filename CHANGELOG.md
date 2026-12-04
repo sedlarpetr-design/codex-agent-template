@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.8.2
+
+- Classify terminal agent failures separately from verification verdicts and store retry budgets and diagnostics per job.
+- Enqueue one durable notification per terminal failure and track delivery separately. An interrupted send is recorded as unknown and is not retried automatically.
+- Web Tester records technical errors in reports and sends a single run-level error notification when setup or report writing fails.
+- Site discovery records non-HTML or rejected responses as gaps and continues mapping.
+- Preflight supports a configurable mapping error limit and includes its cause in the terminal notification.
+
 ## 2.8.1
 
 - Suppress end notifications after a failed report write and mark undelivered notifications as unverified.

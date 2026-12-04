@@ -235,6 +235,15 @@ def catalogue_results(queue, jobs):
             "state": row["state"], "verdict": row["verdict"],
             "result": json.loads(row["artifact"]) if row.get("artifact") else None,
         }
+        artifact = results[scenario_id]["result"]
+        if isinstance(artifact, dict) and (details := artifact.get("job_error")):
+            results[scenario_id]["job_error"] = details
+            results[scenario_id]["execution_status"] = artifact["execution_status"]
+        elif isinstance(artifact, dict) and artifact.get("status") == "job_error":
+            # Keep reports from the previous artifact format readable.
+            results[scenario_id]["execution_status"] = (
+                "CHYBA ÚLOHY" if row["state"] == "blocked" else "OPAKOVÁNÍ"
+            )
         if scenario_id in CHECKS and results[scenario_id]["result"] is None:
             results[scenario_id]["result"] = json.loads(row["payload"]).get("verify_cpu")
         if scenario_id == "UX-LANG-02" or scenario_id in CHECKS:

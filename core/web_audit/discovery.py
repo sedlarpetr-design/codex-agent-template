@@ -7,17 +7,35 @@ from urllib.parse import urldefrag, urljoin
 from xml.etree import ElementTree
 
 from bs4 import BeautifulSoup
+from bs4.exceptions import ParserRejectedMarkup
 
 from .base import evaluate_sitemap_xml
 from .capture import put_blob, scoped_url
 
 
-def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50):
+class MappingErrorLimit(ValueError):
+    def __init__(self, count, limit, last_reason):
+        super().__init__("Mapping error limit reached")
+        self.details = {"error_count": count, "error_limit": limit, "last_reason": last_reason}
+
+
+def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50, error_limit=None):
     if not seeds or max_pages < 1:
         raise ValueError("Mapping requires an explicit seed and positive page limit")
     pending = deque()
     seen = set()
     rows, artifacts, unavailable = [], [], []
+    recoverable_errors = 0
+
+    def record_gap(row, reason, *, counts=True):
+        nonlocal recoverable_errors
+        row["html_gap"] = reason
+        row["severity"] = "warning" if counts else "info"
+        unavailable.append(row["url"])
+        if counts:
+            recoverable_errors += 1
+            if error_limit is not None and recoverable_errors >= error_limit:
+                raise MappingErrorLimit(recoverable_errors, error_limit, reason)
 
     def add(url, source):
         try:
@@ -66,13 +84,24 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50):
             final = scoped_url(metadata["final_url"], scope)
             status = metadata["status"]
         except (KeyError, ValueError, OSError):
-            unavailable.append(url)
-            rows.append({"url": url, "source": source, "status": "unobserved"})
+            row = {"url": url, "source": source, "status": "unobserved"}
+            record_gap(row, "fetch_failed")
+            rows.append(row)
             continue
         row = {"url": url, "source": source, "status": status, "final_url": final}
-        if isinstance(data.get("html"), bytes):
-            raw = data["html"]
-            page = BeautifulSoup(raw, "html.parser")
+        raw = data.get("html")
+        content_type = metadata.get("headers", {}).get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type and content_type not in {"text/html", "application/xhtml+xml"}:
+            record_gap(row, "non_html_content_type", counts=False)
+            rows.append(row)
+            continue
+        if isinstance(raw, bytes):
+            try:
+                page = BeautifulSoup(raw, "html.parser")
+            except ParserRejectedMarkup:
+                record_gap(row, "html_parser_rejected")
+                rows.append(row)
+                continue
             links = []
             for anchor in page.find_all("a", href=True):
                 target = urldefrag(urljoin(final, anchor["href"]))[0]
@@ -102,9 +131,12 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50):
                 "revision": scope.get("revision"), "captured_at": cap_at,
             })
         elif 200 <= status < 300:
-            unavailable.append(url)
+            record_gap(row, "html_missing")
+        elif status >= 500 or status == 429:
+            record_gap(row, "http_unavailable")
         rows.append(row)
     return {"inventory": rows, "artifacts": artifacts,
             "coverage": {"observed": len(rows), "page_limit": max_pages,
                          "limit_reached": len(seen) == max_pages, "unavailable": unavailable,
+                         "recoverable_errors": recoverable_errors,
                          "sitemaps": visited_sitemaps, "sitemap_limit_reached": bool(sitemap_queue)}}

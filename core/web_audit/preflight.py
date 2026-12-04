@@ -79,6 +79,9 @@ def prepare(root, scope, config, *, fetch=http_collect):
     max_pages = config.get("max_pages", 10_000)
     if type(max_pages) is not int or max_pages < 1:
         raise ValueError("Preflight max_pages must be a positive integer")
+    error_limit = config.get("mapping_error_limit")
+    if error_limit is not None and (type(error_limit) is not int or error_limit < 2):
+        raise ValueError("Preflight mapping_error_limit must be at least two")
     required_locales = config.get("required_locales", [])
     if not isinstance(required_locales, list) or not all(
         isinstance(locale, str) and "-" in locale and _language(locale) in {_language(tag) for tag in languages}
@@ -113,7 +116,7 @@ def prepare(root, scope, config, *, fetch=http_collect):
     if not isinstance(sitemaps, list) or not all(isinstance(url, str) for url in sitemaps):
         raise ValueError("Preflight sitemaps must be a list of URLs")
     observed = discover_map(root, scope, [seed], fetch, sitemaps=sitemaps,
-                            max_pages=max_pages)
+                            max_pages=max_pages, error_limit=error_limit)
     languages_found, pairs = language_inventory(scope, observed["inventory"], languages, required_locales)
     return {"schema_version": 1, "run_id": scope["run_id"], "website_type": website_type,
             "expected_languages": languages, "required_locales": required_locales,
