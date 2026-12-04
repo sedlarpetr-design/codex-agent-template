@@ -101,6 +101,14 @@ potvrzení i zamítnutí; `violated` bez důkazu znamená NEOVĚŘENO. Třídy o
 jsou `substantive`, `needs_evidence`, `technical`, `waiting_input` a `none`.
 Model, confidence ani syntéza verdikt nepřepisují.
 
+## Klasifikace výsledků webových testů
+
+V implementacích s rolí tester_webu používej následující rozlišení v celém webovém běhu, od důkazů specialisty přes verdikt ověřovatele po hlášení a report koordinátora.
+
+- Doložený nález na webu vyžaduje rozpor mezi schváleným očekáváním a prokázaným chováním či obsahem. Uveď scénář, URL nebo jazykovou dvojici, očekávání, pozorování a důkaz.
+- Mezeru v nastavení testu, chybějící důkaz, chybu spouštěče či vyhodnocení a nedostupnou závislost vykazuj s jejich příčinou. Doložený problém testu nezapočítej mezi nálezy na webu.
+- Nepoužitelnou a přeskočenou kontrolu vykazuj samostatně. U přeskočení uveď závislost a důvod. V souhrnu rozliš počet kontrol nebo dvojic a počet unikátních URL s doloženým nálezem.
+
 ## Deliverable
 
 ```json

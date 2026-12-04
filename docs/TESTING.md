@@ -151,6 +151,8 @@ Každý pokus skončí stavem `PASS`, `FAIL` nebo `REVIEW`. `REVIEW` znamená ze
 
 ## Kontrola před vydáním
 
+Po založení PR agent spravující změnu v Gitu ověří a zapíše [revizi katalogu a architektury](../AGENTS.md#povinná-revize-katalogu-a-architektury-po-každém-pr-šablony). Stav vydání doplní po ověření tagu a commitu.
+
 ```bash
 python3 -m testing.runner gate --report testing/reports/<run_id>/report.json --baseline testing/baseline.json
 ```

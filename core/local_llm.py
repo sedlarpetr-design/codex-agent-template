@@ -36,8 +36,10 @@ def local_generator(route):
                 or endpoint.query or endpoint.fragment):
             return None
         installed = _ollama(endpoint, "/api/tags").get("models", ())
-        if not any(item.get("name") == model and item.get("size", 0) > 0
-                   and not item.get("remote_host") and not item.get("remote_model") for item in installed):
+        installed_model = next((item for item in installed if item.get("name") == model
+                                and item.get("size", 0) > 0
+                                and not item.get("remote_host") and not item.get("remote_model")), None)
+        if installed_model is None:
             return None
     except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException):
         return None
@@ -54,4 +56,8 @@ def local_generator(route):
             return None
         return response.strip() if isinstance(response, str) and response.strip() else None
 
+    digest = installed_model.get("digest")
+    if isinstance(digest, str) and re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", digest):
+        generate.review_identity = {"model": model, "digest": digest, "max_tokens": max_tokens,
+                                    "generator_version": 1}
     return generate
