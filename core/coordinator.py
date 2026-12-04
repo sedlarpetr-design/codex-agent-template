@@ -234,7 +234,16 @@ class Coordinator:
 
     @contextmanager
     def _transaction(self):
-        self.db.execute("BEGIN IMMEDIATE")
+        # Retry only acquisition: the transaction body may have effects that must not replay.
+        for delay in (0.05, 0.15, 0.4, None):
+            try:
+                self.db.execute("BEGIN IMMEDIATE")
+                break
+            except sqlite3.OperationalError as error:
+                code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+                if delay is None or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                time.sleep(delay)
         try:
             yield
             self.db.commit()
@@ -609,6 +618,13 @@ class Coordinator:
             )
             self._event(row, "task_items_yielded")
             return True
+
+    def task_item_result(self, job_id, item_id):
+        """Read the settled result for one item of the same job."""
+        row = self.db.execute(
+            "SELECT result FROM task_item WHERE job_id=? AND item_id=?", (job_id, item_id),
+        ).fetchone()
+        return json.loads(row["result"]) if row and row["result"] is not None else None
 
     def task_items(self, job_id, *, pending_only=False):
         """Yield items in bounded pages without keeping a SQLite cursor across work."""

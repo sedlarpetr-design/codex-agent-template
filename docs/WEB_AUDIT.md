@@ -283,6 +283,78 @@ uloženým snapshotem zvaž checkpoint podle doby a ceny opakování.
 
 ### Samostatné jazykové kontroly 02A–02F
 
+Pro 02D–02F může projekt uvést `language.applies_to` jako CSS selektor
+společný pro obě jazykové verze. Když ho nesplní ani jedna verze, položka je
+`not_applicable`. Nesoulad použitelnosti mezi verzemi, chybějící pole profilu
+nebo chybějící podklad se evidují jako `blocked` s konkrétním důvodem.
+Položky přeskočené po 02A nebo 02D uvádějí důvod a odkaz na závislost.
+JSONL obsahuje stav a `reason_code`. Souhrn uvádí `item_states` a
+`reason_counts`. Součty verdiktů se počítají z použitelných kontrol.
+
+Před obsahovým ověřením může profil u jednotlivého pole nastavit zakázané
+zástupné fráze (forbidden_text), spodní mez pro zakázaný shodný text
+(identical_min_chars) a výjimky (identical_allow). Volitelný
+preserve_tokens_pattern označuje identifikátory, které se mají zachovat.
+Tato pravidla používej podle schváleného očekávání projektu. Parametr
+identical_language_pairs omezuje hlášení shody na vybrané směry, například
+[[cs, en]]. Odpovídá základní jazyk, takže se pravidlo vztahuje i na en-GB.
+
+| Kontrola | Programově ověř před LLM | Potřebné projektové zadání |
+| --- | --- | --- |
+| 02B | Přítomnost title a meta description, zástupné fráze a schválené případy shodného textu | Povinná pole, směry, technické názvy a výjimky |
+| 02C | Přítomnost povinných nadpisů a strukturu H1–H6, případně nepovolený shodný text | Rozsah nadpisů a názvy produktů, které se zachovávají |
+| 02D | Kódy a hodnoty, případně přepočet explicitně uvedených jednotek | Pole, jednotky a pravidla porovnání |
+| 02E | Povinný obsah, zástupné fráze, shodné popisy a zachování chráněných identifikátorů | Selektory popisů výrobků a služeb a očekávaný význam |
+| 02F | Přítomnost ustanovení a zástupné fráze, shodu textu podle zamýšleného jazyka | Rozsah podmínek a povolené rozdíly mezi trhy |
+
+02C před obsahovým posouzením projde každý nadpis H1–H6 ve zdrojové
+i cílové stránce. Zapíše všechny prázdné nadpisy a skoky v hierarchii
+s pořadím nadpisu a chybějícími úrovněmi. Výchozí rozsah je main.
+Projekt může zvolit užší rozsah pomocí language.heading_scope.
+Při těchto doložených nálezech položka nepotřebuje obsahové volání modelu.
+
+Pro číselné pole s jednotkou použij normalize: quantity. V units uveď
+symboly a převod do společné referenční jednotky pomocí factor a
+volitelného offset. Například pro bar má bar factor 1 a MPa factor 10.
+Neznámý formát či jednotka se vykáže jako neověřené. Když chybí povinné
+pole v načtené stránce, report uvádí, ve které jazykové verzi chybí.
+
+V rámci jednoho scénáře použije šablona stejný verdikt pro totožný vstup
+stejného směru překladu. JSONL zachová všechny URL a odkaz
+reused_from_item k původnímu výsledku. Souhrn rozlišuje počet položek k
+obsahovému ověření, plánovaná volání modelu a počet položek se sdíleným
+verdiktem.
+
+Pro pole, jejichž obsah lze hodnotit samostatně, nastav language.review_mode
+na fields. Volitelný review_batch_size určí maximální počet polí v jednom
+volání. Šablona vyžaduje právě jeden validní verdikt pro každé ID. V reportu
+jsou výsledky po polích i souhrnný verdikt a počet dokončených požadavků. Detail
+po polích je artefakt. V task_item zůstává souhrnný verdikt a odkaz.
+Suchý plán uvádí horní odhad před opakovaným použitím a seskupením.
+Výchozí režim pair zachovává společný kontext více polí v jedné dvojici.
+
+Pro opakované běhy lze u jazykové kontroly zapnout language.reuse_verified.
+Šablona uloží SHA-256 zdrojového a cílového obsahu a znovu použije výsledek,
+pokud se shodují web, prostředí, scénář, směr, text, pravidla a otisk
+nainstalovaného modelu. Používají se pouze uzavřené verdikty SPLNĚNO a
+NESPLNĚNO. V JSONL je dohledatelný původní snapshot, úloha i položka.
+Souhrn uvádí reused_from_previous_run. Při změně zadání modelu nebo formátu
+klíče navyš verzi klíče, aby se dřívější verdikty znovu prověřily.
+
+Během aktivního běhu se nové verdikty odkládají do malých JSON záznamů
+v language-review-cache. Po vyprázdnění provozní fronty koordinátor
+importuje nejvýše 128 záznamů do samostatné language-review-cache.sqlite
+a odstraní úspěšně převedené záznamy. Import zachovává historii verzí
+porovnání. Uložený detail obsahuje otisky obou textů, pravidel a modelu
+a odkaz na původní snapshot, úlohu, položku a důkazy. Živé vyhledávání
+používá index v samostatné databázi, případně dosud neimportovaný JSON
+pro přesný klíč. Velký zbytek lze zpracovat opakováním omezené dávky,
+například příkazem python -m core.web_audit.review_cache --queue-db hot.db
+--artifacts artifacts --limit 128. Databázi cache i dosud čekající JSON
+zahrň do zálohy artefaktů.
+
+
+
 Při novém nastavení zvol 02A a požadovanou podmnožinu 02B–F. Starší
 `UX-LANG-02` ponech pro historické profily. Stejný profil nesmí kombinovat
 staré ID s novými. 02A používá matici povinných dvojic, kterou projekt

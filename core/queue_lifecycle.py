@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from queue import SimpleQueue
 import re
+import sqlite3
 import subprocess
 import sys
 from threading import Event, Thread
@@ -152,6 +153,13 @@ def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int
                 thread.join()
         if not failures.empty():
             raise failures.get()
+        if artifact_root := os.environ.get("CODEX_WEB_AUDIT_ARTIFACTS"):
+            from .web_audit.review_cache import import_idle_batch
+
+            try:
+                import_idle_batch(queue, artifact_root)
+            except (OSError, sqlite3.Error):
+                LOG.warning("Translation cache import deferred", exc_info=True)
     return 0
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.8.1
+
+- Add optional field-level translation verdicts and ID-checked batched model requests.
+- Retry SQLite write transaction acquisition when the database is temporarily busy or locked.
+- Report language-check applicability, missing configuration or evidence, and skipped dependencies separately.
+- Reduce local translation model calls with explicit programmatic rules and content-fingerprint reuse within and across runs.
+
 ## 2.8.0
 
 - Add shared web run preflight, a structured scenario catalogue, and resumable evidence collection.

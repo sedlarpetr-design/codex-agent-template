@@ -31,6 +31,8 @@ Codexu; nativní profily a hooky jsou popsány v `.codex/`. Před zpracováním
 - Před navržením dalších testů zkontroluj existující scénáře a důkazy. Použij platný důkaz, pokud pokrývá stejné kritérium, dotčenou revizi a účinnou konfiguraci. Při změně proveď místní regrese bez modelu a nativní běh zaměř na chování agentů, které změna ovlivňuje.
 - Obecně použitelné regrese nalezené v implementaci přenes do společné šablony se syntetickými vstupy. Projektové testy zachovej pro vlastní obchodní pravidla a integrace. Podrobnosti jsou v [návodu k testování](docs/TESTING.md#převzetí-testovacího-modulu).
 
+Při práci na implementaci průběžně posuzuj, zda je změna použitelná ve více projektech. Obecné opravy, pravidla, kontrakty a jejich regrese připrav přímo v repozitáři šablony s odpovídající dokumentací. Projektové URL, selektory, očekávání a integrace udržuj v implementaci. Pro převzetí používej ověřený vydaný tag.
+
 ## Implementace sady nových webových scénářů
 
 Při zadání „zpracuj katalog“ načti aktuální katalog webových scénářů z odkazu dodaného v zadání nebo v dokumentaci projektu. Vyber všechna aktivní ID s podkladem označeným **Schváleno k implementaci**, která v cílové větvi šablony ještě nejsou implementovaná. Stav ve vydané verzi z katalogu porovnej se skutečným registrem, kódem a testy cílové větve. Pokud zadání výslovně omezuje rozsah, použij určenou podmnožinu. Zpracuj ji jako jednu sadu podle kroků níže. Přidej potřebné YAML, Python a kontroly Ověřovatele, spusť testy celé změny a pak předlož jeden závěrečný report. Podklad schválený v katalogu stačí k zahájení implementace.
@@ -44,6 +46,16 @@ Před prvním spuštěním Web Testera v implementaci a po každém převzetí n
 3. Použij jednu provozní frontu. Převzatou mapu, snapshot a záznamy interakcí využij při shodě kritéria, prostředí, profilu a požadované revize nebo čerstvosti. URL, selektory a očekávání eviduj v konfiguraci konkrétní implementace.
 4. Spusť místní deterministické regrese. U nového kritéria dolož splnění, porušení a chybějící důkaz. Ověř celý průchod společnou frontou od Koordinátora přes Testera a Ověřovatele po zápis verdiktu.
 5. Předlož jeden závěrečný report za celou sadu se stavem každého ID, důkazy, výsledky skutečně provedených testů a zbývajícími blokacemi. Obecně použitelné změny navrhni do samostatného PR šablony. Zastav se u společné přejímky. Push, sloučení a nasazení mají vlastní schválení.
+
+## Povinná revize katalogu a architektury po každém PR šablony
+
+Za tento krok odpovídá agent, který spravuje změnu šablony v Gitu a zakládá PR. Je to součást přípravy změny a vydání. Koordinátor provozního běhu zajišťuje frontu, předávky a výsledky běhu. Dokumentační revize se spouští při práci na PR a vydání. Platí pro každý PR do výchozí větve šablony. Před předáním PR uveď stav obou dokumentů a odkazy na ověřené revize. Pokud se funkční popis nemění, uveď, že byl porovnán s diffem, spolu s konkrétním PR a revizí kódu.
+
+1. Po založení PR ověř číslo PR, cílovou větev, head commit, verzi kandidáta a jeho změny. Porovnej skutečný diff, interní testy a odpovídající části obou zdrojových dokumentů.
+2. Aktualizuj [Katalog webových scénářů na Google Disku](https://drive.google.com/file/d/1oxtREfl2mALJiiwMYUOoCoXREBuhgqnE/view). Dolož změněná ID, použitelnost, požadavky na důkazy a nastavení, validace a stavy. U počtů rozliš katalogová ID, obslužné úlohy a skutečně provedené nebo ověřené kontroly.
+3. Aktualizuj [Univerzální multi-agentní šablonu V2 na Google Disku](https://docs.google.com/document/d/15YOjqRmqmkVBFx2tcqvipMKE_zde2t-bk4jkvHAG0HA/edit). Zapiš ověřený dopad na společný tok, kontrakty, frontu, důkazy a report podle skutečného rozsahu změny. Vlož stručnou revizi s datem, verzí kandidáta, head commitem, odkazem na PR a odkazy na konkrétní soubory kódu. Rozsah revize drž u aktuální změny.
+4. Po změně head commitu znovu porovnej dotčené sekce. Po sloučení a schváleném vydání ověř vydaný tag i commit. Teprve poté označ revizi jako vydanou a doplň odkazy na Release a odpovídající revizi kódu.
+5. Ověř zápis otevřením obou dokumentů. Pokud dokument nelze aktualizovat, zaznamenej konkrétní překážku a stav kroku v předání PR. Při reportování rozliš revizi dokumentace, sloučení a vydání.
 
 ## Evidence a předání
 

@@ -1,11 +1,14 @@
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 from unittest import TestCase
+from unittest.mock import patch
 
 from core.coordinator import Coordinator
 from core.queue_lifecycle import coordinator_lock
@@ -15,6 +18,7 @@ HANDLER_SOURCE = """
 import json
 import os
 from pathlib import Path
+import sqlite3
 import time
 
 def handle(queue, job):
@@ -87,6 +91,35 @@ class QueueLifecycleTests(TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), job["id"])
 
+    def test_claim_retries_transient_database_lock_without_repeating_completed_job(self):
+        with Coordinator(str(self.database)) as queue, closing(sqlite3.connect(self.database)) as blocker:
+            queue.configure(2)
+            queue.enqueue(**self.job("done"))
+            finished = queue.claim("fixture")
+            self.assertTrue(queue.finish(finished["id"], finished["token"], {}, "SPLNĚNO"))
+            queue.enqueue(**self.job("remaining"))
+            queue.db.execute("PRAGMA busy_timeout=1")
+            blocker.execute("BEGIN IMMEDIATE")
+            with patch("core.coordinator.time.sleep", side_effect=lambda _: blocker.rollback()) as wait:
+                claimed = queue.claim("fixture")
+            wait.assert_called_once_with(0.05)
+            self.assertEqual(claimed["id"], "remaining")
+            self.assertEqual(claimed["attempt"], 1)
+            self.assertEqual(queue.get_job("done")["attempt"], 1)
+
+    def test_claim_surfaces_persistent_lock_after_bounded_retries(self):
+        with Coordinator(str(self.database)) as queue, closing(sqlite3.connect(self.database)) as blocker:
+            queue.enqueue(**self.job("remaining"))
+            queue.db.execute("PRAGMA busy_timeout=1")
+            blocker.execute("BEGIN IMMEDIATE")
+            with patch("core.coordinator.time.sleep") as wait:
+                with self.assertRaises(sqlite3.OperationalError) as error:
+                    queue.claim("fixture")
+            self.assertEqual(error.exception.sqlite_errorcode & 0xFF, sqlite3.SQLITE_BUSY)
+            self.assertEqual([call.args[0] for call in wait.call_args_list], [0.05, 0.15, 0.4])
+            blocker.rollback()
+            self.assertEqual(queue.claim("fixture")["attempt"], 1)
+
     def test_enqueue_wakes_and_competing_drain_waits_for_single_instance(self):
         self.addCleanup(self.release.touch)
         with Coordinator(str(self.database)) as queue:
@@ -133,6 +166,17 @@ class QueueLifecycleTests(TestCase):
                 self.assertEqual(queue.get_job("during-shutdown")["state"], "pending")
             self.wait_until(lambda: queue.get_job("during-shutdown")["state"] == "done")
             self.assertEqual(self.recorded(), ["during-shutdown"])
+            if os.name == "nt":
+                log = self.database.with_name("hot.db.coordinator.log")
+
+                def log_released():
+                    try:
+                        log.rename(log.with_suffix(".closed"))
+                    except PermissionError:
+                        return False
+                    return True
+
+                self.wait_until(log_released)
 
     def test_scheduled_foreground_run_claims_only_due_jobs(self):
         with Coordinator(str(self.database)) as queue:
