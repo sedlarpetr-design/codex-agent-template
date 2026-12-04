@@ -471,8 +471,9 @@ jazyka nastav v očekávání příslušné interakce `auto_locale`.
 Při `notify: true` koordinátor zařadí oznámení startu před mapování.
 Existující notifier čte nastavení kanálů z prostředí. Přepínač
 `finalize_report` určuje tvorbu reportu. Pokud je report povolený,
-závěrečné oznámení se odešle až po jeho úspěšném zápisu. Chyba zápisu
-ukončí úlohu oznámení jako `NEOVĚŘENO` s důvodem `report_not_saved`.
+běžné závěrečné oznámení se odešle až po jeho úspěšném zápisu.
+Pokud setup nebo zápis reportu skončí chybou, odešle se oznámení
+`ERROR` s důvodem a bez odkazu na report.
 Při pokusu o doručení dostane oznámení `SPLNĚNO`, pokud jej přijal
 alespoň jeden kanál. Výsledek bez doručení se uloží jako `NEOVĚŘENO`
 se stavem `sent: false`. Interní přejímka používá simulovaný notifier.

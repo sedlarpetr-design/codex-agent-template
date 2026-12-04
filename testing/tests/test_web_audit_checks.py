@@ -104,6 +104,34 @@ class CaptureTransportTests(TestCase):
             self.assertIn(b"<h1>Source</h1>", read_blob(directory, result["artifacts"][0]["sha256"]))
             self.assertNotIn("/elsewhere", server.visited)
 
+    @skipUnless(find_spec("bs4"), "install the web-audit extra")
+    def test_discovery_continues_after_non_html_and_rejected_markup(self):
+        from bs4 import BeautifulSoup
+        from bs4.exceptions import ParserRejectedMarkup
+        from core.web_audit.discovery import discover_map
+
+        urls = [HOST + path for path in ("/binary", "/invalid", "/page")]
+        scope = {"allowed_hosts": ["example.invalid"], "site_id": "fixture",
+                 "environment": "test", "run_id": "r1"}
+
+        def fetch(_scope, url, _kinds):
+            headers = {"content-type": "application/pdf"} if url == urls[0] else {}
+            raw = b"invalid" if url != urls[2] else b'<html lang="cs"></html>'
+            return {"http": json.dumps({"final_url": url, "status": 200, "headers": headers}),
+                    "html": raw}
+
+        with TemporaryDirectory() as directory, patch(
+            "core.web_audit.discovery.BeautifulSoup",
+            side_effect=[ParserRejectedMarkup("fixture"), BeautifulSoup(b'<html lang="cs"></html>', "html.parser")],
+        ) as parser:
+            result = discover_map(directory, scope, urls, fetch)
+        self.assertEqual(parser.call_count, 2)
+        self.assertEqual(result["coverage"]["unavailable"], urls[:2])
+        self.assertEqual([row["html_gap"] for row in result["inventory"][:2]],
+                         ["non_html_content_type", "html_parser_rejected"])
+        self.assertEqual(result["inventory"][2]["html_lang"], "cs")
+        self.assertEqual([row["url"] for row in result["artifacts"]], urls[2:])
+
     @skipUnless(find_spec("playwright"), "install browser support")
     def test_browser_source_and_dom_share_a_navigation(self):
         from playwright.sync_api import sync_playwright

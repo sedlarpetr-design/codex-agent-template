@@ -7,6 +7,7 @@ from urllib.parse import urldefrag, urljoin
 from xml.etree import ElementTree
 
 from bs4 import BeautifulSoup
+from bs4.exceptions import ParserRejectedMarkup
 
 from .base import evaluate_sitemap_xml
 from .capture import put_blob, scoped_url
@@ -70,9 +71,21 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50):
             rows.append({"url": url, "source": source, "status": "unobserved"})
             continue
         row = {"url": url, "source": source, "status": status, "final_url": final}
-        if isinstance(data.get("html"), bytes):
-            raw = data["html"]
-            page = BeautifulSoup(raw, "html.parser")
+        raw = data.get("html")
+        content_type = metadata.get("headers", {}).get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type and content_type not in {"text/html", "application/xhtml+xml"}:
+            row["html_gap"] = "non_html_content_type"
+            unavailable.append(url)
+            rows.append(row)
+            continue
+        if isinstance(raw, bytes):
+            try:
+                page = BeautifulSoup(raw, "html.parser")
+            except ParserRejectedMarkup:
+                row["html_gap"] = "html_parser_rejected"
+                unavailable.append(url)
+                rows.append(row)
+                continue
             links = []
             for anchor in page.find_all("a", href=True):
                 target = urldefrag(urljoin(final, anchor["href"]))[0]

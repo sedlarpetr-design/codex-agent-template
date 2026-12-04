@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.2
+
+- Web Tester sends a terminal error notification when setup or report writing fails.
+- Site discovery records non-HTML or rejected responses as gaps and continues mapping.
+
 ## 2.8.1
 
 - Suppress end notifications after a failed report write and mark undelivered notifications as unverified.
