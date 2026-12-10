@@ -3,6 +3,7 @@
 from collections import deque
 from datetime import datetime, timezone
 import json
+import re
 from urllib.parse import urldefrag, urljoin
 from xml.etree import ElementTree
 
@@ -26,22 +27,28 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50, error_
     seen = set()
     rows, artifacts, unavailable = [], [], []
     recoverable_errors = 0
+    truncated = False
 
     def add(url, source):
+        nonlocal truncated
         try:
             url = scoped_url(urldefrag(url)[0], scope)
         except ValueError:
             return
-        if url not in seen and len(seen) < max_pages:
-            seen.add(url)
-            pending.append((url, source))
+        if url in seen:
+            return
+        if len(seen) == max_pages:
+            truncated = True
+            return
+        seen.add(url)
+        pending.append((url, source))
 
     for seed in seeds:
         add(scoped_url(seed, scope), "seed")
     if len(sitemaps) > 10:
         raise ValueError("Supply at most ten sitemap URLs")
     sitemap_queue = deque(sitemaps)
-    visited_sitemaps = []
+    visited_sitemaps, missing_sitemaps = [], []
     while sitemap_queue and len(visited_sitemaps) < 10:
         url = sitemap_queue.popleft()
         if url in visited_sitemaps:
@@ -54,8 +61,10 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50, error_
         result = read_sitemap(scope, url, fetch) if checkpoint is None else checkpoint(
             "sitemap", url, lambda: read_sitemap(scope, url, fetch),
         )
-        if result is None:
+        if result is None or result.get("missing"):
             unavailable.append(url)
+            if result is not None:
+                missing_sitemaps.append(url)
         elif result["is_index"]:
             sitemap_queue.extend(result["links"][:10])
         else:
@@ -81,14 +90,17 @@ def discover_map(root, scope, seeds, fetch, *, sitemaps=(), max_pages=50, error_
             add(target, url)
     return {"inventory": rows, "artifacts": artifacts,
             "coverage": {"observed": len(rows), "page_limit": max_pages,
-                         "limit_reached": len(seen) == max_pages, "unavailable": unavailable,
+                         "limit_reached": len(seen) == max_pages, "truncated": truncated, "unavailable": unavailable,
                          "recoverable_errors": recoverable_errors,
-                         "sitemaps": visited_sitemaps, "sitemap_limit_reached": bool(sitemap_queue)}}
+                         "sitemaps": visited_sitemaps, "missing_sitemaps": missing_sitemaps,
+                         "sitemap_limit_reached": bool(sitemap_queue)}}
 
 def read_sitemap(scope, url, fetch):
     try:
         data = fetch(scope, url, ("http", "file"))
         metadata = json.loads(data["http"])
+        if metadata["status"] in {404, 410}:
+            return {"missing": True}
         raw = data.get("file", b"")
         verdict, links = evaluate_sitemap_xml(metadata["status"], raw)
         if verdict == "PASS":
@@ -97,6 +109,63 @@ def read_sitemap(scope, url, fetch):
     except (KeyError, ValueError, OSError, ElementTree.ParseError):
         pass
     return None
+
+
+def _variant_options(page, selector, pattern):
+    values = set()
+    unresolved = False
+    for control in page.select(selector):
+        options = [option for option in control.select("option") if not option.has_attr("disabled")]
+        codes = set()
+        for option in options:
+            raw = option.get("value", option.get_text(strip=True)).strip()
+            if pattern.fullmatch(raw):
+                codes.add(raw)
+            elif raw:
+                unresolved = True
+        values.update(codes)
+        unresolved |= not codes
+    return values, unresolved
+
+
+def _variant_signals(page, headers):
+    language_tag = re.compile(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})*", re.IGNORECASE)
+    currency_code = re.compile(r"[A-Z]{3}")
+    languages, unknown_languages = _variant_options(
+        page, 'select[name="language" i],select[name="locale" i],select[data-language-switcher]', language_tag,
+    )
+    currencies, unknown_currencies = _variant_options(
+        page, 'select[name="currency" i],select[data-currency-switcher]', currency_code,
+    )
+    unknown_languages |= page.select_one("[data-language-switcher]:not(select)") is not None
+    unknown_currencies |= page.select_one("[data-currency-switcher]:not(select)") is not None
+    declared = page.html.get("lang", "") if page.html else ""
+    languages.add(declared.strip())
+    languages.update(tag.strip() for tag in headers.get("content-language", "").split(","))
+    languages.update(link["hreflang"].strip() for link in page.select("link[hreflang],a[hreflang]"))
+    for element in page.select('[itemprop="priceCurrency"],[property="product:price:currency"],'
+                               '[property="og:price:currency"],[data-currency]'):
+        currencies.add(element.get("data-currency") or element.get("content") or element.get_text(strip=True))
+    for script in page.select('script[type="application/ld+json"]'):
+        try:
+            nodes = [json.loads(script.string or "")]
+        except (ValueError, RecursionError):
+            continue
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, dict):
+                if isinstance(node.get("priceCurrency"), str):
+                    currencies.add(node["priceCurrency"])
+                nodes.extend(node.values())
+            elif isinstance(node, list):
+                nodes.extend(node)
+    return {
+        "languages": sorted({tag.lower() for tag in languages if language_tag.fullmatch(tag)
+                             and tag.lower() not in {"und", "mul", "zxx", "mis"}}),
+        "currencies": sorted({code.strip() for code in currencies if currency_code.fullmatch(code.strip())}),
+        "unresolved": [kind for kind, unknown in (("languages", unknown_languages), ("currencies", unknown_currencies))
+                       if unknown],
+    }
 
 
 def observe_page(root, scope, url, fetch):
@@ -109,6 +178,8 @@ def observe_page(root, scope, url, fetch):
         return {"row": {"url": url, "status": "unobserved", "html_gap": "fetch_failed",
                         "severity": "warning"}, "discovered": []}
     row = {"url": url, "status": status, "final_url": final}
+    if metadata.get("redirects"):
+        row["redirects"] = metadata["redirects"]
     result = {"row": row, "discovered": []}
 
     def gap(reason, severity="warning"):
@@ -139,6 +210,8 @@ def observe_page(root, scope, url, fetch):
         links.append(target)
     row["links"] = sorted(set(links))
     row["html_lang"] = page.html.get("lang", "").strip() if page.html else ""
+    if 200 <= status < 300:
+        row["variants"] = _variant_signals(page, metadata.get("headers", {}))
     row["observed_features"] = [
         feature for feature, selector in (
             ("form", "form"), ("search", 'input[type="search"],[role="search"]'),

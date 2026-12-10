@@ -35,7 +35,124 @@ Při práci na implementaci průběžně posuzuj, zda je změna použitelná ve 
 
 ## Implementace sady nových webových scénářů
 
+U `SHOP-SEARCH-01` dolož zachovaný filtr i skutečné produkty po změně
+kategorie a stránkování. Při zapnuté návaznosti spouštěj další průchod až
+po kladném výsledku `UX-WIKI-01` pro stejné SKU. Chybějící údaje o značce
+nebo kategorii můžeš doložit uloženým detailem se stejným SKU, včetně
+snímku z předchozího běhu uvedeného v `prior_capture_ids`. Dodrž rozsah,
+revizi, profil a čerstvost. Stav výpisu, dotazu a filtrů dolož při
+aktuálním průchodu. [Návod k vyhledávání](docs/WEB_SEARCH.md)
+
+U kontaktního formuláře `WEB-FORM-03` rezervuj korelaci před prvním
+pokusem. Při nejasném výsledku dohledávej původní korelaci čtecím GETem.
+[Obnova výsledku formuláře](docs/WEB_AUDIT.md#obnova-výsledku-kontaktního-formuláře)
+V rozděleném průchodu použij `WEB-FORM-05` pro webový pokus a
+`WEB-FORM-06` pro příjem. Čtení vyžaduje ukončený webový krok a
+trvalou rezervaci korelace. Při nejasném výsledku zachovej jednu
+rezervaci a dohledávej stejnou korelaci u izolovaného příjemce.
+
+U registrace odděl průchod bez odeslání (`SHOP-REG-01`), přezkum ochrany
+účtu (`SHOP-REG-02`) a izolovaný test s odesláním (`SHOP-REG-03` nebo
+`SHOP-REG-04`). Odesílej jen v prostředí `test` přes schválený loopback
+příjemce a izolovanou schránku. Po úspěchu `SHOP-REG-04` ověř podle stejné
+korelace nezávisle účet v backendu (`SHOP-REG-05`) a doručení ověřovací
+zprávy (`SHOP-REG-06`). Po nejasném výsledku zkontroluj skutečný stav
+podle korelačního ID. [Převzetí registračních scénářů](docs/WEB_REGISTRATION.md)
+Aktivační odkaz použij v `SHOP-REG-07` pouze po splnění `SHOP-REG-05`
+a `SHOP-REG-06` ve stejném běhu. Vyžaduj schválenou loopback cestu,
+izolovanou schránku a stejný účet před a po aktivaci. Při přerušení
+ověř stav účtu podle korelace. Aktivační odkaz ani token do důkazů neukládej.
+
+U slevových kódů dolož dopad na cenu pomocí `SHOP-PROMO-01` a čerpání
+trvalého limitu pomocí `SHOP-PROMO-02` v prostředí `test`. Serverovou
+část uvolni až po kladném výsledku webové kontroly ve stejném běhu.
+Ověř jedno čerpání u potvrzené objednávky a odděleně neplatný kód
+a opuštěný košík.
+[Převzetí testu slevových kódů](docs/WEB_PROMOTIONS.md)
+
+U rezervace skladu zkontroluj košík pomocí `UX-WIKI-03` a po jeho
+kladném výsledku ve stejném běhu ověř `SHOP-STOCK-01` v prostředí
+`test`. Dolož množství a uvolnění po odebrání i po expiraci ve dvou
+testovacích košících. [Převzetí testu rezervace](docs/WEB_STOCK_RESERVATION.md)
+
+U běžné objednávky odděl průchod před potvrzením (`UX-WIKI-05`) a
+ověření objednávky v izolovaném prostředí `test` (`SHOP-ORDER-01`).
+Podle korelace ověř stav před potvrzením a jednu objednávku po potvrzení.
+Dolož režim platby, absenci externí expedice a právě jedno potvrzení
+ve zkušební schránce. [Převzetí testu běžné objednávky](docs/WEB_ORDER.md)
+V rozděleném průchodu použij `SHOP-ORDER-02` pro webové potvrzení.
+Po jeho úspěchu ověř nezávisle backend a platbu (`SHOP-ORDER-03`)
+a potvrzení ve schránce (`SHOP-ORDER-04`) pro stejnou korelaci a ID.
+
+U vratek ověř podmínky (`UX-WIKI-07`), průchod před odesláním
+(`SHOP-RETURN-01`) a založení jedné vratky v izolovaném prostředí
+`test` (`SHOP-RETURN-02`). Stav a následky před i po odeslání spojuj
+s objednávkou a korelací konkrétního běhu. Štítek, schránka a refundace
+použijí testovací integrace dle profilu. [Převzetí testů vratky](docs/WEB_RETURNS.md)
+V rozděleném průchodu použij `SHOP-RETURN-03` pro webové potvrzení.
+Po jeho úspěchu ověř nezávisle vratku, štítek a refundaci
+(`SHOP-RETURN-04`) a potvrzení ve schránce (`SHOP-RETURN-05`)
+pro stejnou korelaci a ID.
+
+Před scénáře souhlasu zařaď `WEB-CONSENT-00` s projektovými selektory
+a prefixy měřicích cookies. Navazující scénáře přeskoč při doložené
+kombinaci měřicích cookies a chybějící nabídky souhlasu. Souhlas v
+prohlížeči ověř scénářem `WEB-CONSENT-01`. V prostředí
+`test` ověř odeslání odmítnutí pomocí `WEB-CONSENT-03`. Po kladném
+výsledku ověř stejnou korelaci na serveru a blokaci analytiky pomocí
+`WEB-CONSENT-04`. Starší profil může použít společný `WEB-CONSENT-02`.
+[Převzetí testu serverového souhlasu](docs/WEB_CONSENT.md)
+
+U analytiky odděl obsah události zachycené před odesláním
+(`WEB-MEASURE-02`) a příjem v izolovaném prostředí `test` (`WEB-MEASURE-03`).
+Ověř povolené parametry a korelaci, u příjmu dolož právě jednu událost
+v testovacím kolektoru. [Převzetí testů analytiky](docs/WEB_ANALYTICS.md)
+V rozděleném průchodu použij `WEB-MEASURE-04` pro webové odeslání a
+`WEB-MEASURE-05` pro příjem až po jeho úspěchu ve stejném testovacím
+běhu, se stejnou událostí, korelací a kolektorem.
+
+U AI nákupů odděl průchod do potvrzení zákazníkem (`SHOP-AI-01`) a
+objednávku v izolovaném prostředí `test` (`SHOP-AI-02`). Před potvrzením
+ověř absenci objednávky, platby i expedice podle korelace. Důkaz o potvrzení
+a objednávce připni k aktuálnímu běhu. [Převzetí testů AI nákupů](docs/WEB_AI_PURCHASE.md)
+V rozděleném průchodu použij `SHOP-AI-03` pro potvrzení zákazníkem a
+`SHOP-AI-04` pro backend až po jeho úspěchu ve stejném testovacím běhu,
+se stejnou korelací a ID zákaznického potvrzení.
+
+U e-shopových scénářů `SHOP-CURRENCY-01`, `SHOP-FX-01` a `SHOP-FX-02`
+načti očekávaný ceník, zdroj kurzu, harmonogram a výpočet ze schváleného
+projektového profilu. Ověřovateli předej připnuté pozorování z běhu a odkaz
+na rozhodný zdroj. Výpočet i časovou kontrolu vyhodnocuje Python. LLM může
+najít informaci v textu. Verdikt závisí na doloženém zdroji, kurzu a historii
+importu. [Převzetí scénářů pro měny a kurzy](docs/WEB_PRICING.md)
+
 Při zadání „zpracuj katalog“ načti aktuální katalog webových scénářů z odkazu dodaného v zadání nebo v dokumentaci projektu. Vyber všechna aktivní ID s podkladem označeným **Schváleno k implementaci**, která v cílové větvi šablony ještě nejsou implementovaná. Stav ve vydané verzi z katalogu porovnej se skutečným registrem, kódem a testy cílové větve. Pokud zadání výslovně omezuje rozsah, použij určenou podmnožinu. Zpracuj ji jako jednu sadu podle kroků níže. Přidej potřebné YAML, Python a kontroly Ověřovatele, spusť testy celé změny a pak předlož jeden závěrečný report. Podklad schválený v katalogu stačí k zahájení implementace.
+
+Při nastavení prostředí Web Testera převezmi jméno z projektového profilu
+a ověř schválenou adresu přes `environment.name` a `environment.origin`.
+Pro scénáře s odesláním vyber prostředí `test` a ověř izolovaného příjemce.
+[Nastavení prostředí](docs/WEB_AUDIT.md#jak-profil-pozná-testovací-prostředí)
+
+Při setupu Web Testera využij zjištěné jazyky a měny pro použitelnost
+scénářů. Kontroly více variant vyřaď jen při doložené jediné variantě.
+Nakonfigurované očekávání více variant zachovej i při neúplném pokrytí.
+Při prvním běhu nové instalace a při novém běhu po převzetí šablony vyžaduj
+potvrzené varianty pro daný projekt a prostředí. Chybějící potvrzení předej
+správci z `configuration_questions` po průzkumu, i při jednoznačném nálezu.
+Testy založ až v novém běhu po potvrzení. Pro profil s
+`preflight.features.commerce: false` vyžaduj jen jazyky.
+Odpověď ulož do `preflight.confirmed_variants`
+v projektovém profilu nebo jeho potvrzovacím YAML souboru pro dané prostředí.
+Při českém nebo slovenském přesměrování ověř jazyk cílové odpovědi a drž
+se povolených domén. [Automatická detekce v setupu](docs/WEB_AUDIT.md#automatické-vyřazení-kontrol-podle-jazyka-a-měny)
+
+Při převzetí šablony do běžící instalace považuj konfigurační stránku za
+volitelnou službu se samostatným spuštěním. Při zapojení použij frontu a
+artefakty dané instalace, povol konkrétní projekty a prostředí a každému
+přiřaď vlastní potvrzovací YAML. Při více instancích na jednom serveru nastav
+každé vlastní lokální port. Soubor předávej přes `variant_config_path`
+pouze při zakládání nových běhů. Rozpracované běhy dokonči s jejich připnutým
+profilem. [Konfigurační stránka pro jazyky a měny](docs/WEB_AUDIT.md#konfigurační-stránka-pro-jazyky-a-měny)
 
 Při přejímce Web Testera ulož pro každý zapnutý scénář jeho schválený výchozí rozsah a očekávání v projektovém profilu daného prostředí. Při běžném spuštění použij tento rozsah. Chybějící nastavení zachyť v přejímce a označ dotčený scénář jako NEOVĚŘENO.
 

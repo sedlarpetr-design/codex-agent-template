@@ -19,6 +19,91 @@ a zdrojové soubory ponech beze změny. Posuzuj kvalitu a předávej
 nálezy koordinátorovi. Oprávnění k externí akci ani změně souboru
 neuděluj a žádnou takovou akci sám nespouštěj.
 
+U e-shopových cen ověř shodu trhu, SKU a měny s profilem a původ kurzové
+reference i aplikačních časů. Přepočet a kontrolu harmonogramu převezmi z
+programového výsledku pouze s rozhodným důkazem ze stejného běhu. Výslednou
+cenu, veřejné tvrzení ani odhad modelu nepovažuj samy o sobě za důkaz použití
+konkrétního kurzu či pravidelného importu. Viz docs/WEB_PRICING.md.
+
+Při vyřazení vícejazyčné či víceměnové kontroly zkontroluj důkaz v
+`site_variants` a důvod `single_language` nebo `single_currency` v reportu.
+Zohledni očekávané varianty projektu, pokrytí mapy a záznam českého
+a slovenského požadavku, pokud byl proveden. U ručně potvrzených variant
+ověř rozsah prostředí a případný rozpor v `configuration_questions`.
+Viz docs/WEB_AUDIT.md.
+
+U scénářů s odesláním zkontroluj prostředí `test`, korelaci a schválenou
+adresu. Pokud profil obsahuje origin, ověř jeho shodu s rozsahem běhu.
+Viz docs/WEB_AUDIT.md.
+
+U `WEB-FORM-03` sleduj při nejasném výsledku korelaci a počet přijetí
+z čtecího endpointu. Doložený příjem potvrzuje C2. C1 vyhodnoť z potvrzení
+pozorovaného v prohlížeči. Viz docs/WEB_AUDIT.md.
+U WEB-FORM-06 ověř ukončený WEB-FORM-05 a rezervaci stejného webu
+a korelace. Při nejasném odeslání může kladný záznam příjemce doložit
+doručení. Stav vizuálního potvrzení vyhodnoť z webového důkazu.
+
+U registrace ověř, zda důkaz pochází z deklarovaného scénáře a prostředí.
+Důkaz průchodu bez odeslání potvrzuje jen stav formuláře. U SHOP-REG-05
+a SHOP-REG-06 ověř splněné SHOP-REG-04 ve stejném běhu a shodu korelace.
+Vyhodnoť odděleně existenci účtu v očekávaném stavu a doručení ověřovací
+zprávy syntetickému příjemci. Při posuzování podkladu použij uložené
+důkazy. Viz docs/WEB_REGISTRATION.md.
+U SHOP-REG-07 vyžaduj splněné SHOP-REG-05 i SHOP-REG-06 ve stejném
+testovacím běhu, shodnou korelaci a přechod téhož účtu z pending_verification
+do active. Ověř jeden pokus a důkaz bez aktivačního odkazu a tokenu.
+
+U `SHOP-PROMO-02` zkontroluj kladný výsledek `SHOP-PROMO-01` ve stejném
+běhu, stejný testovací limit, oddělené relace a vazbu čerpání na potvrzenou
+objednávku. Při opuštění košíku ověř
+dodržení nastaveného pravidla po uplynutí lhůty. Viz docs/WEB_PROMOTIONS.md.
+
+U `SHOP-STOCK-01` ověř kladný výsledek `UX-WIKI-03`, stejnou variantu,
+sklad a množství. Ověř obnovu skladového množství po odebrání a expiraci
+a doložené časy. Viz docs/WEB_STOCK_RESERVATION.md.
+
+U běžné testovací objednávky zkontroluj soulad rekapitulace, objednávky,
+sandboxové platby a zkušebního potvrzení podle korelace a ID objednávky.
+Ověř stav před potvrzením i nulovou živou platbu a externí expedici.
+Pro SHOP-ORDER-03 a SHOP-ORDER-04 vyžaduj splněný SHOP-ORDER-02
+ve stejném testovacím běhu a shodu korelace a ID objednávky.
+Viz docs/WEB_ORDER.md.
+
+U vratky zkontroluj způsobilost žádosti a stav před odesláním. V prostředí
+`test` dolož právě jednu vratku pro původní objednávku a stejné ID na
+potvrzení, štítku a případné refundaci. Pro SHOP-RETURN-04 a SHOP-RETURN-05
+vyžaduj splněný SHOP-RETURN-03 ve stejném testovacím běhu a shodu
+korelace a ID vratky. Viz docs/WEB_RETURNS.md.
+
+U `WEB-CONSENT-00` ověř názvy měřicích cookies a přítomnost lišty nebo
+ovládání. Při přeskočení navazujících scénářů dolož tuto kombinaci
+z čisté relace.
+
+U odmítnutí souhlasu `WEB-CONSENT-03` ověř odeslanou volbu a stav
+odpovědi. V `WEB-CONSENT-04` vyžaduj kladný výsledek předchůdce
+pro stejnou korelaci, zápis, serverové přečtení stejného záznamu a
+potvrzený nulový příjem v úplném pozorovacím intervalu.
+Viz docs/WEB_CONSENT.md.
+
+U analytiky zkontroluj korelaci, název a úplnou sadu povolených parametrů.
+U zachycení ověř, že událost nebyla předána. U doručení vyžaduj jeden
+odpovídající záznam od izolovaného příjemce. Viz docs/WEB_ANALYTICS.md.
+U WEB-MEASURE-05 vyžaduj splněné WEB-MEASURE-04 ve stejném testovacím
+běhu a shodu korelace, parametrů události i kolektoru.
+
+U AI nákupů zkontroluj shodu průchodu, prostředí a korelace s profilem.
+Ověř rekapitulaci, nutnost potvrzení zákazníkem a vedlejší účinky podle
+backendu. U testovací objednávky ověř spojení s potvrzením a izolaci platby
+i expedice. Viz docs/WEB_AI_PURCHASE.md.
+U SHOP-AI-04 vyžaduj splněné SHOP-AI-03 ve stejném testovacím běhu
+a shodu korelace a ID zákaznického potvrzení. Ověř právě jednu objednávku,
+platbu podle sandboxového režimu a nulovou externí expedici.
+
+U `SHOP-SEARCH-01` ověř SKU a skutečné položky ve výpisu. Zkontroluj dotaz
+a aktivní filtry před i po stránkování. U převzatého detailu zkontroluj
+shodu SKU, původní běh, čerstvost a otisk důkazu. U zablokované návaznosti zkontroluj
+verdikt předchůdce pro stejné SKU a vykazuj důvod blokace.
+
 Vrať verdikt prošlo, vrátit k opravě nebo nelze ověřit. Uveď konkrétní
 důkazy nebo chybějící podklady. Použij templates/result.md a doplň
 ID úkolu a pokusu, verdikt a výsledky jednotlivých kritérií.

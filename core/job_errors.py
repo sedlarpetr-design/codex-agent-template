@@ -17,15 +17,25 @@ class RecoverableJobError(Exception):
         self.retryable = retryable and severity != "critical"
 
 
-def notify_job_error(queue, job, failure):
-    """Deliver one queued terminal failure through the configured channels."""
-    from notifier import send_run_notification
+def failure_event(identity, failure, domain, run_id=None):
+    import time
 
-    result = send_run_notification(failure["task_id"], "ERROR", failure)
-    sent = result.get("sent") is True
-    reason = result.get("reason")
-    status = "sent" if sent else "disabled" if reason == "disabled" else "failed"
+    from .communication import CommunicationEvent, project_name
+
+    return CommunicationEvent(
+        identity, "job_failed", time.time(), project_name(domain), "ERROR", failure["code"],
+        failure["role"], run_id=run_id, task_id=failure["task_id"], job_id=failure["job_id"], details=failure,
+    )
+
+
+def notify_job_error(queue, job, failure):
+    """Process a pending failure notification, including jobs from older databases."""
+    from .communication import deliver
+
+    if not queue.db.execute("SELECT 1 FROM communication_event WHERE id=?", (job["id"],)).fetchone():
+        queue.publish_communication(failure_event(job["id"], failure, job["domain"]))
+    result = deliver(queue, job["id"])
     return queue.finish(job["id"], job["token"], {
-        "status": "job_error_notification", "delivery_status": status,
-        "sent": sent, "reason": reason, "job_id": failure["job_id"],
-    }, verdict="SPLNĚNO" if sent else "NEOVĚŘENO")
+        "status": "job_error_notification", "delivery_status": result["delivery_status"],
+        "sent": result["sent"], "reason": result["reason"], "job_id": failure["job_id"],
+    }, verdict="SPLNĚNO" if result["sent"] else "NEOVĚŘENO")

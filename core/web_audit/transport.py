@@ -10,7 +10,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from .capture import scoped_url
 
 
-HEADERS = frozenset(("content-type", "content-length", "strict-transport-security",
+HEADERS = frozenset(("content-type", "content-length", "content-language", "strict-transport-security",
                      "content-security-policy", "x-frame-options", "x-content-type-options",
                      "referrer-policy", "x-robots-tag", "permissions-policy"))
 
@@ -32,7 +32,7 @@ def _metadata(url, status, headers, redirects):
                        "cookies": cookies}).encode("utf-8")
 
 
-def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000, locale=None):
+def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000, locale=None, follow_redirects=True):
     if set(kinds) - {"http", "html", "file"}:
         raise ValueError("Browser artifacts require a browser profile")
     if timeout <= 0 or max_bytes < 1:
@@ -44,6 +44,8 @@ def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000, locale=No
         max_redirections = 5
 
         def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not follow_redirects:
+                return None
             scoped_url(newurl, scope)
             redirects.append({"url": req.full_url, "status": code, "location": newurl})
             redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -84,7 +86,7 @@ def http_collect(scope, url, kinds, *, timeout=8, max_bytes=2_000_000, locale=No
 
 def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
                     timeout=8, max_bytes=2_000_000, max_requests=80, observe=None,
-                    observe_error_pages=False, local_post_url=None, on_error=None, locale=None):
+                    observe_error_pages=False, local_post_url=None, on_error=None, locale=None, local_post_guard=None):
     from playwright.sync_api import Error, sync_playwright
 
     if engine not in ("chromium", "firefox", "webkit") or timeout <= 0 or max_requests < 1:
@@ -121,6 +123,13 @@ def browser_collect(scope, url, kinds, *, engine="chromium", viewport=None,
                             route.abort()
                             return
                         if isolated_post:
+                            try:
+                                permitted = local_post_guard is None or local_post_guard(route.request)
+                            except ValueError:
+                                permitted = False
+                            if not permitted:
+                                route.abort()
+                                return
                             posted = True
                         try:
                             response = route.fetch(max_redirects=0, timeout=max(1, (deadline - time.monotonic()) * 1000))

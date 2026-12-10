@@ -86,7 +86,6 @@ class TaskRepository(Protocol):
 
 
 ARCHIVE_SCHEMA = """
-PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=OFF;
 
 CREATE TABLE IF NOT EXISTS job (
@@ -201,6 +200,7 @@ class DualSqliteStorage:
         if self.archive_path and self.archive_path != ":memory:":
             Path(self.archive_path).parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.archive_path)) as arch_conn:
+                arch_conn.execute("PRAGMA journal_mode=WAL")
                 with arch_conn:
                     arch_conn.execute("BEGIN IMMEDIATE")
                     with upgrade_evidence_key(arch_conn):

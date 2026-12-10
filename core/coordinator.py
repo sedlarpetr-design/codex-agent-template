@@ -3,14 +3,16 @@ from collections import Counter
 from contextlib import contextmanager
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import sqlite3
 import time
 from typing import Any, Iterable
 from uuid import uuid4
 
+from . import communication
 from .envelopes import ResultEnvelope, VERDICTS
-from .job_errors import RecoverableJobError
+from .job_errors import RecoverableJobError, failure_event
 from .storage import DualSqliteStorage, StorageConfig, apply_schema, upgrade_evidence_key, uuid7
 
 SCHEMA = """
@@ -106,6 +108,14 @@ CREATE TABLE IF NOT EXISTS task_item (
     result TEXT,
     updated_at REAL NOT NULL,
     PRIMARY KEY (job_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS web_form_submission (
+    site_id TEXT NOT NULL,
+    correlation_id TEXT NOT NULL,
+    job_id TEXT NOT NULL UNIQUE,
+    reserved_at REAL NOT NULL,
+    PRIMARY KEY (site_id, correlation_id)
 );
 
 CREATE VIEW IF NOT EXISTS v_evidence_overview AS
@@ -214,6 +224,7 @@ class Coordinator:
 
             with upgrade_evidence_key(self.db):
                 apply_schema(self.db, SCHEMA)
+                apply_schema(self.db, communication.SCHEMA)
 
             if legacy:
                 self.db.execute(
@@ -289,7 +300,96 @@ class Coordinator:
             "retries": retry_limits,
         }
         with self._transaction():
+            previous = json.loads(self.db.execute("SELECT value FROM config WHERE id=1").fetchone()[0])
             self.db.execute("UPDATE config SET value=? WHERE id=1", (_json(value),))
+            if paused and not previous.get("paused"):
+                self._confirm_paused_queue()
+
+    def publish_communication(self, event: communication.CommunicationEvent, *, report_job_id: str | None = None):
+        """Record an event using this project's permanent queue database."""
+        with self._transaction():
+            if event.type == "run_finished" and report_job_id is not None:
+                report = self.get_job(report_job_id)
+                if (not report or report["state"] != "done" or report["verdict"] != "SPLNĚNO"
+                        or json.loads(report["artifact"] or "{}").get("status") != "report_saved"):
+                    raise ValueError("Run completion requires a saved report")
+            return communication.enqueue(self.db, event)
+
+    def _communication_queue(self):
+        row = self.db.execute("SELECT * FROM communication_queue WHERE singleton=1").fetchone()
+        if row is None:
+            self.db.execute("INSERT INTO communication_queue(singleton,queue_id) VALUES (1,?)", (uuid4().hex,))
+            row = self.db.execute("SELECT * FROM communication_queue WHERE singleton=1").fetchone()
+        return row
+
+    def _queue_stopped(self, reason: str) -> None:
+        row = self._communication_queue()
+        if row["stopped_event"]:
+            return
+        event_id = f"queue-stopped-{uuid4().hex}"
+        communication.enqueue(self.db, communication.CommunicationEvent(
+            event_id, "queue_stopped", time.time(), communication.project_name(), "STOPPED", reason,
+            "coordinator", queue_id=row["queue_id"],
+        ))
+        self.db.execute("UPDATE communication_queue SET stopped_event=? WHERE singleton=1", (event_id,))
+
+    def _confirm_paused_queue(self) -> None:
+        session = self._communication_queue()["managed_session"]
+        running = self.db.execute("SELECT 1 FROM job WHERE state='running' LIMIT 1").fetchone()
+        if not session and not running:
+            self._queue_stopped("user_requested_pause")
+
+    def recover_communication_queue(self) -> None:
+        """Call after taking the exclusive managed coordinator lock."""
+        with self._transaction():
+            row = self._communication_queue()
+            if row["managed_session"]:
+                self._queue_stopped("managed_coordinator_interrupted")
+                self.db.execute("UPDATE communication_queue SET managed_session=NULL WHERE singleton=1")
+
+    def settle_communication_queue(self, *, managed: bool = False) -> None:
+        with self._transaction():
+            if managed:
+                self.db.execute("UPDATE communication_queue SET managed_session=NULL WHERE singleton=1")
+            config = json.loads(self.db.execute("SELECT value FROM config WHERE id=1").fetchone()[0])
+            if config.get("paused"):
+                self._confirm_paused_queue()
+
+    def _record_communication_claim(self, worker, row):
+        payload = json.loads(row["payload"])
+        if isinstance(payload, dict) and payload.get("kind") in {"job_error_notification", "web_notification"}:
+            return
+        state = self._communication_queue()
+        if worker.startswith("queue-lifecycle:v1:"):
+            self.db.execute("UPDATE communication_queue SET managed_session=? WHERE singleton=1", (worker,))
+        if state["stopped_event"]:
+            communication.enqueue(self.db, communication.CommunicationEvent(
+                f"{state['stopped_event']}-resumed", "queue_resumed", time.time(), communication.project_name(),
+                "RESUMED", "coordinator_claimed_work", "coordinator", queue_id=state["queue_id"],
+                task_id=row["task"], job_id=row["id"],
+            ))
+            self.db.execute("UPDATE communication_queue SET stopped_event=NULL WHERE singleton=1")
+
+    def _notify_waiting_input(self, row, artifact, retry_class):
+        if retry_class != "waiting_input":
+            return
+        payload = json.loads(row["payload"])
+        criteria = artifact.get("criteria") if isinstance(artifact, dict) else None
+        missing = [
+            item["criterion"] for item in criteria or []
+            if isinstance(item, dict) and item.get("status") == "unverified"
+            and isinstance(item.get("criterion"), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", item["criterion"])
+        ] if isinstance(criteria, (list, tuple)) else []
+        action = "Doplňte požadovaný vstup v projektové relaci."
+        if missing:
+            action = "Doplňte vstup pro ověření kritérií " + ", ".join(missing) + "."
+        identity = sha256(row["id"].encode()).hexdigest()
+        communication.enqueue(self.db, communication.CommunicationEvent(
+            f"job-input-{identity}-{row['attempt']}", "intervention_required", time.time(),
+            communication.project_name(row["domain"]), "WAITING_INPUT", "missing_user_input", row["role"],
+            run_id=payload.get("run_id") if isinstance(payload, dict) else None, task_id=row["task"], job_id=row["id"],
+            requested_action=action, waiting_for=f"Ověření úlohy {row['id']}",
+        ))
 
     def _event(
         self, row: sqlite3.Row | dict[str, Any], event: str, details: Any = None
@@ -568,6 +668,7 @@ class Coordinator:
                     updated_at=now,
                 )
                 self._event(claimed, "claimed", worker)
+                self._record_communication_claim(worker, row)
                 return claimed
             return None
 
@@ -576,6 +677,32 @@ class Coordinator:
             "SELECT 1 FROM job WHERE id=? AND token=? AND state='running' AND lease_until>?",
             (job_id, token, now),
         ).fetchone() is not None
+
+    def reserve_web_form_submission(self, job_id, token, site_id, correlation_id):
+        """Reserve a contact form attempt under the current lease, across runs."""
+        with self._transaction():
+            now = time.time()
+            if not self._active_item_owner(job_id, token, now):
+                return None
+            inserted = self.db.execute(
+                """INSERT INTO web_form_submission(site_id, correlation_id, job_id, reserved_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(site_id, correlation_id) DO NOTHING""",
+                (site_id, correlation_id, job_id, now),
+            ).rowcount
+            return "reserved" if inserted else "existing"
+
+    def web_form_submission_correlation(self, job_id):
+        row = self.db.execute(
+            "SELECT correlation_id FROM web_form_submission WHERE job_id=?", (job_id,),
+        ).fetchone()
+        return row["correlation_id"] if row else None
+
+    def web_form_submission_job(self, site_id, correlation_id):
+        row = self.db.execute(
+            "SELECT job_id FROM web_form_submission WHERE site_id=? AND correlation_id=?",
+            (site_id, correlation_id),
+        ).fetchone()
+        return row["job_id"] if row else None
 
     def seed_task_items(self, job_id, token, items):
         """Persist the item plan before advancing the parent phase."""
@@ -826,6 +953,7 @@ class Coordinator:
         if state == "pending":
             self._event(row, "retry_scheduled", {"retry_class": retry_class})
         if state == "blocked":
+            self._notify_waiting_input(row, artifact, retry_class)
             self._propagate_blocked(row["id"])
 
     def finish_verification(
@@ -868,6 +996,7 @@ class Coordinator:
             if state == "pending":
                 self._event(row, "retry_scheduled", {"retry_class": retry_class})
             if state == "blocked":
+                self._notify_waiting_input(row, artifact, retry_class)
                 self._propagate_blocked(job_id)
             return True
 
@@ -922,6 +1051,7 @@ class Coordinator:
             if state == "pending":
                 self._event(row, "retry_scheduled", {"retry_class": retry_class})
             if state == "blocked":
+                self._notify_waiting_input(row, artifact, retry_class)
                 self._propagate_blocked(job_id)
             return True
 
@@ -968,6 +1098,8 @@ class Coordinator:
             self._propagate_blocked(job_id)
             if notify and not delivery:
                 notification_id = "job-error-notify-" + sha256(job_id.encode()).hexdigest()
+                run_id = json.loads(row["payload"]).get("run_id")
+                communication.enqueue(self.db, failure_event(notification_id, error_record, row["domain"], run_id))
                 self._insert_job(
                     id=notification_id, task=notification_id, role="koordinator",
                     phase="finalize", resource="verify_cpu", domain=row["domain"],
@@ -1012,14 +1144,32 @@ class Coordinator:
             ).fetchone()
             if row is None:
                 return False
-            kind = json.loads(row["payload"]).get("kind")
+            payload = json.loads(row["payload"])
+            kind = payload.get("kind")
+            if kind == "web_notification" and payload.get("communication_version") == 1:
+                # Shared delivery has its own persistent attempt record and permits repeating this projection.
+                self.db.execute(
+                    """UPDATE job SET state='pending',ready_at=0,same_attempt=1,
+                                      token=NULL,lease_until=NULL,worker=NULL,updated_at=? WHERE id=?""",
+                    (now, job_id),
+                )
+                self._event(row, "requeued")
+                return True
             delivery = kind in {"job_error_notification", "web_notification"}
-            retry = not delivery and safe_to_retry and self._retry_allowed(row, "technical")
+            form_attempt = None
+            if kind == "web_interaction" and payload.get("descriptor", {}).get("action") == "isolated_form_submission":
+                form_attempt = self.web_form_submission_correlation(job_id)
+            retry = not (delivery or form_attempt) and safe_to_retry and self._retry_allowed(row, "technical")
             state = "pending" if retry else "blocked"
             if delivery:
                 self.db.execute("UPDATE job SET artifact=? WHERE id=?", (
                     _json({"status": "notification_outcome_unknown", "delivery_status": "unknown",
                            "reason": "interrupted_delivery"}), job_id,
+                ))
+            if form_attempt:
+                self.db.execute("UPDATE job SET artifact=? WHERE id=?", (
+                    _json({"form_submission": {"status": "outcome_unknown", "mode": "reserved",
+                                               "correlation_id": form_attempt}}), job_id,
                 ))
             self.db.execute(
                 """UPDATE job SET state=?,verdict=?,ready_at=?,same_attempt=0,

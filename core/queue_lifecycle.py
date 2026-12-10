@@ -17,6 +17,7 @@ from threading import Event, Thread
 import time
 from uuid import uuid4
 
+from .communication import drain_pending
 from .coordinator import Coordinator
 from .job_errors import RecoverableJobError
 
@@ -27,7 +28,7 @@ LOG = logging.getLogger(__name__)
 
 
 @contextmanager
-def coordinator_lock(database: Path):
+def coordinator_lock(database: Path, *, blocking: bool = True):
     """Wait for the OS to release the lock, including after process termination."""
     lock_path = database.with_name(database.name + ".coordinator.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +48,8 @@ def coordinator_lock(database: Path):
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                         raise
+                    if not blocking:
+                        raise BlockingIOError from exc
                     time.sleep(0.1)
             try:
                 yield
@@ -56,7 +59,8 @@ def coordinator_lock(database: Path):
         else:
             import fcntl
 
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+            fcntl.flock(lock.fileno(), mode)
             try:
                 yield
             finally:
@@ -118,6 +122,7 @@ def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int
     worker = f"queue-lifecycle:v1:{retry_key}:{uuid4().hex}"
     with coordinator_lock(database), Coordinator(str(database)) as queue:
         handler = _load_handler(handler_spec)
+        queue.recover_communication_queue()
         _recover_managed_jobs(queue, retry_key)
         active: set[Thread] = set()
         failures: SimpleQueue[BaseException] = SimpleQueue()
@@ -165,6 +170,7 @@ def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int
                 thread.join()
         if not failures.empty():
             raise failures.get()
+        queue.settle_communication_queue(managed=True)
         if artifact_root := os.environ.get("CODEX_WEB_AUDIT_ARTIFACTS"):
             from .web_audit.review_cache import import_idle_batch
 
@@ -172,6 +178,12 @@ def drain(database: Path, handler_spec: str, *, retry_safe: bool = False) -> int
                 import_idle_batch(queue, artifact_root)
             except (OSError, sqlite3.Error):
                 LOG.warning("Translation cache import deferred", exc_info=True)
+    # Release the coordinator lock before waiting on an external channel.
+    try:
+        with Coordinator(str(database)) as queue:
+            drain_pending(queue)
+    except sqlite3.Error:
+        LOG.warning("Notification delivery deferred")
     return 0
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codex-agent-template"
-version = "2.9.0"
+version = "2.10.0"
 description = "Universal multi-agent architecture template"
 requires-python = ">=3.11"
 dependencies = [
@@ -22,4 +22,4 @@ where = ["."]
 include = ["core*", "specialists*"]
 
 [tool.setuptools.package-data]
-"core.web_audit" = ["scenarios.yaml"]
+"core.web_audit" = ["scenarios.yaml", "variant_admin.html", "variant_admin.css"]

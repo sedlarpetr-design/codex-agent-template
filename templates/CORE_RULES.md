@@ -146,6 +146,10 @@ Audit běhu musí skončit platným záznamem se stavem, výsledkem ověření a
 oprav v rozsahu 0–2. Chybějící nebo neplatný závěr se označuje
 `audit_neuplny`; událost volání nástroje sama nedokládá vnější účinek.
 Oprávnění k zápisu či externí akci jsou oddělená od verdiktu kvality a řídí je
-hostitel/runtime.
+hostitel/runtime. Při zapojení registrovaných projektových operací volá každý
+runtime společné rozhraní z ověřeného kontextu volajícího. Delegace přidává
+omezení dílčí úlohy. Zápis do fronty přes toto rozhraní vyžaduje potvrzení
+konkrétních parametrů a aktuální oprávnění. Postup převzetí popisuje
+[návod k operacím](../docs/OPERATIONS.md).
 
 Podrobné referenční požadavky jsou v [SPECIFICATION_V2.md](../docs/SPECIFICATION_V2.md).

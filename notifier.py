@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.error
 import urllib.request
@@ -20,7 +21,7 @@ def _get_timeout_sec(default: float = 5.0) -> float:
         return default
     try:
         parsed = float(raw)
-        return parsed if parsed > 0 else default
+        return parsed if math.isfinite(parsed) and parsed > 0 else default
     except ValueError:
         return default
 
@@ -54,11 +55,17 @@ def _post_json(url: str, payload: dict[str, Any], timeout_sec: float) -> tuple[b
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             code = getattr(resp, "status", 200)
-            if 200 <= code < 300:
-                return True, f"http_{code}"
-            return False, f"http_{code}"
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-        return False, f"error:{type(exc).__name__}:{exc}"
+            if not 200 <= code < 300:
+                return False, f"http_{code}"
+            if url.startswith("https://api.telegram.org/"):
+                result = json.load(resp)
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    return False, "telegram_rejected"
+            return True, f"http_{code}"
+    except urllib.error.HTTPError as error:
+        return False, f"http_{error.code}" if 400 <= error.code < 500 and error.code != 408 else "delivery_unknown"
+    except (OSError, ValueError):
+        return False, "delivery_unknown"
 
 
 def send_run_notification(
