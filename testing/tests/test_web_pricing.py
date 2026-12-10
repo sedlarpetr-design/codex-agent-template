@@ -91,7 +91,8 @@ class PricingTests(TestCase):
         scope = {**SCOPE, 'primary_url': url, 'allowed_hosts': ['shop.example.test']}
         with TemporaryDirectory() as root, Coordinator() as queue:
             digest = put_blob(root, json.dumps({'scope': SCOPE, 'cases': {'cs-jpy': self.evidence}}).encode())
-            profile = {'preflight': {'website_type': 'ecommerce', 'sitemaps': [], 'features': {'commerce': True}},
+            profile = {'preflight': {'website_type': 'ecommerce', 'sitemaps': [], 'features': {'commerce': True},
+                                     'confirmed_variants': {'languages': ['cs'], 'currencies': ['CZK', 'EUR']}},
                        'finalize_report': True, 'scenarios': {
                            identity: {'pricing': {'evidence_sha256': digest, 'cases': {'cs-jpy': policy}}}
                            for identity, policy in self.policies.items()

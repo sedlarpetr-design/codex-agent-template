@@ -306,7 +306,10 @@ class ConsentPrecheckTests(TestCase):
                  "allowed_ports": [urlsplit(base).port]}
         profile = gated_profile(root, base, status=status)
         if staged:
-            profile["preflight"] = {"website_type": "shop", "sitemaps": []}
+            profile["preflight"] = {
+                "website_type": "shop", "sitemaps": [], "features": {"commerce": False},
+                "confirmed_variants": {"languages": ["cs"]},
+            }
         run = enqueue_profile(queue, scope, profile, artifact_root=root)
         with patch("core.web_audit.worker.collect_consent", return_value={}) as browser, patch(
             "core.web_audit.consent.http_collect", return_value={"file": json.dumps(backend_trace()).encode()},

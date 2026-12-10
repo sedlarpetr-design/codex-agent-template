@@ -448,9 +448,12 @@ společnou variantu. Pro jednu korelaci ve stejném běhu vyber buď
 
 - [Katalog webových scénářů](https://drive.google.com/file/d/1oxtREfl2mALJiiwMYUOoCoXREBuhgqnE/view)
 
-- [ ] Při předání aktuální změny šablony aktualizovat sdílený katalog na
-  Google Drivu. Promítnout nová ID scénářů, rozdělení webových a
-  serverových kontrol a ověřené závislosti podle katalogu v repozitáři.
+- [x] Pro kandidáta v2.10.0 byl sdílený katalog na Google Drivu
+  aktualizován podle [PR #23](https://github.com/sedlarpetr-design/codex-agent-template/pull/23).
+  Obsahuje 94 testovacích ID, dvě obslužná ID a závislosti mezi webovými
+  a serverovými kontrolami.
+- [ ] Při dalším předání promítnout nové změny z registru šablony do
+  sdíleného katalogu.
 
 ## Schválené scénáře s projektovými důkazy
 
