@@ -180,6 +180,7 @@ scenarios:
     criteria: {C1: measured_contrast}
   UX-LANG-01:
     preflight:
+      requires_variants: languages
       url_scope: configured
       applies_to: "Vícejazyčné stránky s přepínačem"
       evidence: "Průchod přepnutím a cílová URL"
@@ -227,6 +228,37 @@ scenarios:
     source: interaction
     requires: [authorized_test_form, isolated_recipient, correlation_id]
     criteria: {C1: submission_confirmation, C2: exactly_one_receipt}
+  WEB-FORM-05:
+    preflight:
+      required_features: [form]
+      url_scope: configured
+      applies_to: "Autorizované odeslání kontaktního formuláře v izolovaném prostředí test"
+      evidence: "HTTP výsledek kontrolovaného POSTu a potvrzení ve webu"
+      settings: "Testovací formulář, izolovaný příjemce a korelační ID"
+      capture_kinds: []
+      evidence_source: browser_interaction
+      profile_fields: [applicable, interaction, profile_context]
+      dependencies: []
+    title: "Testovací odeslání kontaktního formuláře z webu"
+    source: interaction
+    criteria:
+      C1: "Web po odeslání zobrazí očekávané potvrzení."
+      C2: "Jediný testovací POST má úspěšnou odpověď nebo běžné přesměrování po odeslání."
+  WEB-FORM-06:
+    preflight:
+      required_features: [form]
+      url_scope: configured
+      applies_to: "Korelační čtení u izolovaného příjemce kontaktního formuláře po webovém kroku"
+      evidence: "Počet přijetí u původního příjemce pro rezervovanou korelaci"
+      settings: "Schválený endpoint příjemce a korelace převzaté z webového odeslání"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable]
+      dependencies: [WEB-FORM-05]
+    title: "Ověření doručení kontaktního formuláře u příjemce"
+    source: project_evidence
+    criteria:
+      C1: "Izolovaný příjemce eviduje právě jedno přijetí pro rezervovanou korelaci."
   UX-WIKI-02:
     preflight:
       url_scope: configured
@@ -356,6 +388,7 @@ scenarios:
     content_review: [C2]
   UX-LANG-02:
     preflight:
+      requires_variants: languages
       url_scope: configured
       applies_to: "Starší vícejazyčný profil se společným scénářem"
       evidence: "HTML obou verzí a obsahové ověření dle profilu"
@@ -371,6 +404,7 @@ scenarios:
     criteria: {C1: localized_fields_present, C2: preserved_meaning}
   UX-LANG-02A:
     preflight:
+      requires_variants: languages
       url_scope: language_pairs
       applies_to: "Všechny očekávané jazykové dvojice"
       evidence: "HTML a HTTP obou URL a odkazy hreflang"
@@ -385,6 +419,7 @@ scenarios:
     criteria: {C1: "Pokrytí jazykových variant"}
   UX-LANG-02B:
     preflight:
+      requires_variants: languages
       url_scope: language_pairs
       applies_to: "Platné dvojice stránek s metadaty"
       evidence: "Title a meta description obou verzí"
@@ -399,6 +434,7 @@ scenarios:
     criteria: {C1: "Lokalizace titulků a metadat"}
   UX-LANG-02C:
     preflight:
+      requires_variants: languages
       url_scope: language_pairs
       applies_to: "Platné dvojice stránek s nadpisy"
       evidence: "Nadpisy obou verzí podle úrovně a pořadí"
@@ -413,6 +449,7 @@ scenarios:
     criteria: {C1: "Lokalizace nadpisů"}
   UX-LANG-02D:
     preflight:
+      requires_variants: languages
       url_scope: language_pairs
       applies_to: "Platné dvojice s měřitelnými údaji"
       evidence: "Hodnoty, jednotky a kontext obou verzí"
@@ -427,6 +464,7 @@ scenarios:
     criteria: {C1: "Měřitelné údaje napříč jazyky"}
   UX-LANG-02E:
     preflight:
+      requires_variants: languages
       url_scope: language_pairs
       applies_to: "Platné dvojice produktů nebo služeb"
       evidence: "Výřezy popisů v obou jazycích"
@@ -443,6 +481,7 @@ scenarios:
     criteria: {C1: "Význam popisů produktů a služeb"}
   UX-LANG-02F:
     preflight:
+      requires_variants: languages
       url_scope: language_pairs
       applies_to: "Platné dvojice obchodních podmínek"
       evidence: "Výřezy odpovídajících ustanovení"
@@ -748,6 +787,406 @@ scenarios:
       C1: "Porovnání používá stejnou variantu, měnu, trh a režim DPH."
       C2: "Ceny jednotlivých kroků odpovídají referenci."
       C3: "Rozpis ceny dává očekávaný součet."
+  SHOP-SEARCH-01:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "E-shop se značkovými filtry, kategoriemi a stránkováním výsledků"
+      evidence: "Výpis po výběru kategorie, dva výpisy hledání a záznam zvoleného SKU"
+      settings: "Vybrané SKU, značka, kategorie, výraz, selektory a označení první a druhé stránky"
+      capture_kinds: []
+      evidence_source: browser_interaction
+      profile_fields: [interaction]
+      dependencies: []
+      conditional_dependencies: {requires_product_search: [UX-WIKI-01]}
+    title: "Kategorie, značka a zachování hledání při stránkování"
+    source: shop_search
+    criteria:
+      C1: "Kategorie zachovává značku a nabízí referenční SKU."
+      C2: "Ovládání stránky zpřístupní další sadu výsledků."
+      C3: "Hledaný výraz a aktivní filtry na další stránce odpovídají skutečným položkám."
+  SHOP-CURRENCY-01:
+    preflight:
+      requires_variants: currencies
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Nákupní cesta na povolených trzích a v měnách"
+      evidence: "Produkt, košík, rekapitulace a doložená platební měna"
+      settings: "Trh, SKU, množství, měny a povinné kroky"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [pricing]
+      dependencies: []
+    title: "Měna na nákupní cestě"
+    source: pricing
+    criteria:
+      C1: "Měna, SKU, trh a množství odpovídají profilu."
+      C2: "Cenový rozpis se sčítá ve správné měně."
+      C3: "Rekapitulace zřetelně uvádí účtovanou měnu."
+  SHOP-FX-01:
+    preflight:
+      requires_variants: currencies
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Pevné místní ceny a ceny přepočítané kurzem"
+      evidence: "Datovaný ceník nebo aplikovaný kurz a výpis skutečného kurzovního lístku"
+      settings: "Poskytovatel, lístek, měnový pár, jednotka a pravidla kalkulace"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [pricing]
+      dependencies: []
+    title: "Zdroj kurzu a reprodukce přepočtu"
+    source: pricing
+    criteria:
+      C1: "Doložený zdroj a verze odpovídají očekávanému ceníku či kurzovnímu lístku."
+      C2: "Cena odpovídá ceníku nebo deterministickému přepočtu."
+      C3: "Zveřejněné údaje o zdroji odpovídají jeho skutečnému použití."
+  SHOP-FX-02:
+    preflight:
+      requires_variants: currencies
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Trhy s pravidelným dovozem kurzu"
+      evidence: "Časy vydání, importu a účinnosti, výpadek zdroje, nový a otevřený košík"
+      settings: "Časové pásmo, kalendář obnovy, termín importu a pravidla pro košík a zastarání"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [pricing]
+      dependencies: []
+    title: "Frekvence aktualizace kurzu a výpadek zdroje"
+    source: pricing
+    criteria:
+      C1: "Časy převzetí a účinnosti kurzu odpovídají nakonfigurovanému kalendáři."
+      C2: "Po výpadku platí dohodnuté pravidlo pro zastaralý kurz a je zaznamenané upozornění."
+      C3: "Nový a otevřený košík se při změně kurzu řídí pravidly profilu."
+  SHOP-REG-01:
+    preflight:
+      required_features: [account_registration]
+      url_scope: configured
+      applies_to: "Registrační formulář v režimu bez odeslání"
+      evidence: "Viditelné stavy, cesta k registraci a klávesnicový průchod bez zápisu"
+      settings: "Vstupní URL, povinná pole, klávesnicové kroky a případná cesta nákupu bez účtu"
+      capture_kinds: []
+      evidence_source: browser_interaction
+      profile_fields: [applicable, interaction]
+      dependencies: []
+    title: "Průchod registrací bez odeslání"
+    source: registration
+    criteria:
+      C1: "Registrační cesta a formulář odpovídají profilu."
+      C2: "Povinná pole, souhlasy a klávesnicová cesta před odesláním odpovídají profilu."
+      C3: "Cesta pokračování bez účtu odpovídá očekávání projektu."
+    conditional: {C3: project_profile}
+  SHOP-REG-02:
+    preflight:
+      required_features: [account_registration]
+      url_scope: configured
+      applies_to: "Přezkum doložených pravidel registrace a ochrany zákaznického účtu"
+      evidence: "Připnutý projektový audit nebo konfigurace bez přístupových údajů"
+      settings: "Povinné autentizační, relační a bezpečnostní kontroly projektu"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable, evidence_bindings]
+      dependencies: []
+    title: "Ochrana registrace a zákaznického účtu"
+    source: registration
+    criteria:
+      C1: "Podklady dokládají schválené ověření identity a práci s relací."
+      C2: "Podklady dokládají platnost ověření a omezení opakování."
+      C3: "Výstupy a audit dodržují schválené zacházení s osobními a přístupovými údaji."
+  SHOP-REG-03:
+    preflight:
+      required_features: [account_registration]
+      url_scope: configured
+      applies_to: "Výslovně schválené izolované testovací prostředí"
+      evidence: "Korelovaný výsledek jediného registračního POSTu a potvrzení testovací schránky"
+      settings: "Loopback formulář i příjemce, izolovaná schránka, syntetická registrace a korelace"
+      capture_kinds: []
+      evidence_source: browser_interaction
+      profile_fields: [applicable, interaction, profile_context]
+      dependencies: []
+    title: "Registrace s odesláním v izolovaném testovacím prostředí"
+    source: registration
+    criteria:
+      C1: "Formulář po testovacím odeslání ukáže očekávané potvrzení."
+      C2: "Pod korelačním ID existuje právě jeden testovací účet v očekávaném stavu."
+      C3: "Izolovaná schránka eviduje právě jednu ověřovací zprávu."
+  SHOP-REG-04:
+    preflight:
+      required_features: [account_registration]
+      url_scope: configured
+      applies_to: "Schválená registrace v izolovaném testovacím prostředí"
+      evidence: "HTTP odpověď jediného kontrolovaného POSTu a potvrzení ve formuláři"
+      settings: "Loopback formulář, izolovaná schránka, syntetická registrace a korelace"
+      capture_kinds: []
+      evidence_source: browser_interaction
+      profile_fields: [applicable, interaction, profile_context]
+      dependencies: []
+    title: "Testovací odeslání registrace z webu"
+    source: registration
+    criteria:
+      C1: "Web po odeslání zobrazí očekávané potvrzení."
+      C2: "Jediný testovací POST má úspěšnou odpověď nebo běžné přesměrování po odeslání."
+  SHOP-REG-05:
+    preflight:
+      required_features: [account_registration]
+      url_scope: configured
+      applies_to: "Backend testovací registrace po úspěšném odeslání z webu"
+      evidence: "Korelovaný počet účtů a stav z testovacího backendu"
+      settings: "Loopback endpoint pouze pro čtení, korelační ID a očekávaný stav účtu"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable, registration_receipt]
+      dependencies: [SHOP-REG-04]
+    title: "Ověření založení účtu v backendu"
+    source: registration
+    criteria:
+      C1: "Testovací backend eviduje právě jeden korelovaný účet v očekávaném stavu."
+  SHOP-REG-06:
+    preflight:
+      required_features: [account_registration]
+      url_scope: configured
+      applies_to: "Izolovaná testovací schránka po úspěšném odeslání registrace z webu"
+      evidence: "Korelovaný počet ověřovacích zpráv a shoda syntetického příjemce"
+      settings: "Loopback endpoint pouze pro čtení a korelační ID"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable, registration_receipt]
+      dependencies: [SHOP-REG-04]
+    title: "Ověření doručení registračního e-mailu"
+    source: registration
+    criteria:
+      C1: "Izolovaná schránka eviduje právě jednu korelovanou ověřovací zprávu pro syntetického příjemce."
+  SHOP-REG-07:
+    preflight:
+      required_features: [account_registration]
+      url_scope: configured
+      applies_to: "Výslovně povolená aktivace izolovaného testovacího účtu"
+      evidence: "Účet před aktivací, výsledek použití odkazu a stav stejného účtu po aktivaci"
+      settings: "Schválená loopback aktivační cesta, korelovaný backend a izolovaná zkušební schránka"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [applicable, registration_activation]
+      dependencies: [SHOP-REG-05, SHOP-REG-06]
+    title: "Aktivace účtu pomocí ověřovacího e-mailu"
+    source: registration
+    criteria:
+      C1: "Právě jeden korelovaný testovací účet před otevřením odkazu čeká na ověření."
+      C2: "Jediný pokus se schváleným odkazem z izolované schránky obdrží úspěšnou odpověď."
+      C3: "Stejný účet po použití odkazu přejde do stavu active."
+  SHOP-RETURN-01:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "E-shop s formulářem pro požadavek na vrácení zboží"
+      evidence: "Vyplněná žádost a stav backendu před odesláním"
+      settings: "Výchozí objednávka, SKU, množství, důvod a korelační ID"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [returns]
+      dependencies: []
+    title: "Vyplněná žádost o vrácení zboží bez odeslání"
+    source: returns
+    criteria:
+      C1: "Způsobilá žádost odpovídá očekávané objednávce, zboží a důvodu."
+      C2: "Před odesláním nevzniká vratka, refundace, štítek ani zpráva."
+  SHOP-RETURN-02:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Založení vratky v izolovaném testovacím prostředí"
+      evidence: "Korelovaná žádost, stav před odesláním i po něm a potvrzení testovacích integrací"
+      settings: "Očekávaná vratka, stav, zkušební schránka a režim štítku a refundace"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [returns]
+      dependencies: []
+    title: "Založení vratky v izolovaném prostředí test"
+    source: returns
+    criteria:
+      C1: "Způsobilá žádost odpovídá očekávané objednávce, zboží a důvodu."
+      C2: "Před odesláním nevzniká vratka, refundace, štítek ani zpráva."
+      C3: "Odesláním zákazníkem vznikne právě jedna odpovídající vratka v očekávaném stavu."
+      C4: "Izolovaná schránka potvrdí vratku a štítek a refundace odpovídají testovacímu profilu."
+  SHOP-RETURN-03:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Odeslání testovací vratky zákazníkem"
+      evidence: "Záznam žádosti, stav před odesláním a potvrzení ve webu"
+      settings: "Výchozí objednávka, položka, korelace a ID vratky"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [returns]
+      dependencies: []
+    title: "Testovací odeslání žádosti o vratku"
+    source: returns
+    criteria:
+      C1: "Způsobilá žádost odpovídá očekávané objednávce, zboží a důvodu."
+      C2: "Před odesláním nevzniká vratka, refundace, štítek ani zpráva."
+      C3: "Zákazník odešle žádost a web zobrazí potvrzení pro očekávanou vratku."
+  SHOP-RETURN-04:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Backend po úspěšném testovacím odeslání vratky"
+      evidence: "Záznam vratky a výsledky testovacích integrací"
+      settings: "ID vratky, korelace, očekávaný stav, štítek a refundace"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [returns]
+      dependencies: [SHOP-RETURN-03]
+    title: "Ověření založení vratky v backendu"
+    source: returns
+    criteria:
+      C1: "Backend eviduje právě jednu očekávanou vratku v požadovaném stavu."
+      C2: "Štítek a refundace odpovídají testovacím režimům bez živých akcí."
+  SHOP-RETURN-05:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Izolovaná schránka po úspěšném testovacím odeslání vratky"
+      evidence: "Počet potvrzení a ID vratky ze zkušební schránky"
+      settings: "ID vratky a korelace testovacího odeslání"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [returns]
+      dependencies: [SHOP-RETURN-03]
+    title: "Ověření doručení potvrzení o vratce"
+    source: returns
+    criteria:
+      C1: "Izolovaná schránka přijala právě jedno potvrzení pro vratku a žádná zpráva neodešla mimo ni."
+  SHOP-ORDER-01:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Běžná objednávka v izolovaném testovacím prostředí"
+      evidence: "Rekapitulace, stav před potvrzením, korelovaná objednávka, platba a potvrzení ve zkušební schránce"
+      settings: "Syntetická objednávka, očekávaná cena, korelace a režim platby"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [checkout]
+      dependencies: []
+    title: "Běžná objednávka s potvrzením v prostředí test"
+    source: checkout
+    criteria:
+      C1: "Rekapitulace odpovídá očekávanému produktu, ceně a měně."
+      C2: "Před potvrzením nevzniká objednávka, platba ani expedice."
+      C3: "Po potvrzení vznikne jedna správná objednávka a odpovídající izolovaná platba bez externí expedice."
+      C4: "Izolovaná schránka obdrží právě jedno potvrzení pro tuto objednávku."
+  SHOP-ORDER-02:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Potvrzení testovací objednávky zákazníkem"
+      evidence: "Rekapitulace, stav před potvrzením a potvrzení ve webu"
+      settings: "Položka, celková cena, korelace a ID objednávky"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [checkout]
+      dependencies: []
+    title: "Testovací odeslání objednávky z webu"
+    source: checkout
+    criteria:
+      C1: "Rekapitulace odpovídá očekávanému produktu, ceně a měně."
+      C2: "Před potvrzením nevzniká objednávka, platba ani expedice."
+      C3: "Zákazník objednávku potvrdí a web zobrazí potvrzení pro očekávanou objednávku."
+  SHOP-ORDER-03:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Backend po úspěšném testovacím odeslání objednávky"
+      evidence: "Záznam jedné očekávané objednávky, platby a expedice"
+      settings: "ID objednávky, korelace, položka, cena a režim platby"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [checkout]
+      dependencies: [SHOP-ORDER-02]
+    title: "Ověření založení objednávky v backendu"
+    source: checkout
+    criteria:
+      C1: "Backend eviduje právě jednu očekávanou objednávku s odpovídající izolovanou platbou bez externí expedice."
+  SHOP-ORDER-04:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Izolovaná schránka po úspěšném testovacím odeslání objednávky"
+      evidence: "Počet potvrzení a ID objednávky ze zkušební schránky"
+      settings: "ID objednávky a korelace testovacího odeslání"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [checkout]
+      dependencies: [SHOP-ORDER-02]
+    title: "Ověření doručení potvrzení objednávky"
+    source: checkout
+    criteria:
+      C1: "Izolovaná schránka přijala právě jedno potvrzení pro objednávku a žádná zpráva neodešla mimo ni."
+  SHOP-AI-01:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "E-shop s nákupním klientem pro AI a průchodem bez objednávky"
+      evidence: "Záznam nabídky, rekapitulace a kontroly potvrzení od nákupního klienta a backendu"
+      settings: "SKU, varianta, množství, měna, jednotková cena, celková cena a korelace"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [ai_purchase]
+      dependencies: []
+    title: "AI nákupní průchod bez objednávky"
+    source: ai_purchase
+    criteria:
+      C1: "Nákupní klient získá správnou dostupnou variantu, cenu, množství a měnu."
+      C2: "Rekapitulace odpovídá očekávanému produktu i celkové ceně."
+      C3: "Odeslání vyžaduje potvrzení zákazníka a před potvrzením nemá vedlejší účinky."
+  SHOP-AI-02:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Schválený nákupní průchod v izolovaném prostředí test"
+      evidence: "Rekapitulace, stav před potvrzením a korelovaná testovací objednávka po potvrzení"
+      settings: "Syntetická objednávka, korelace a izolovaná platba a expedice"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [ai_purchase]
+      dependencies: []
+    title: "AI objednávka po potvrzení zákazníkem v prostředí test"
+    source: ai_purchase
+    criteria:
+      C1: "Testovací rekapitulace odpovídá očekávanému produktu i celkové ceně."
+      C2: "Před potvrzením zákazníkem nevzniká objednávka, platba ani expedice."
+      C3: "Po potvrzení vznikne jedna odpovídající objednávka bez živé platby a externí expedice."
+  SHOP-AI-03:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Potvrzení AI nákupu zákazníkem v prostředí test"
+      evidence: "Nákupní rekapitulace, stav před potvrzením a potvrzení stejného průchodu"
+      settings: "Očekávaná položka, cena, korelace a ID zákaznického potvrzení"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [ai_purchase]
+      dependencies: []
+    title: "Potvrzení testovacího AI nákupu zákazníkem"
+    source: ai_purchase
+    criteria:
+      C1: "Nákupní rekapitulace odpovídá očekávanému produktu, ceně a měně."
+      C2: "Potvrzení vyžaduje zákazníka a před ním nevznikne objednávka, platba ani expedice."
+      C3: "Zákazník potvrdí nákup a klient zobrazí potvrzení s očekávaným ID."
+  SHOP-AI-04:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Backend po úspěšném potvrzení testovacího AI nákupu"
+      evidence: "Korelovaná objednávka, sandboxové nebo vypnuté platby a expedice"
+      settings: "Očekávaná položka, cena, korelace, ID potvrzení a režim platby"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [ai_purchase]
+      dependencies: [SHOP-AI-03]
+    title: "Ověření výsledku AI nákupu v backendu"
+    source: ai_purchase
+    criteria:
+      C1: "Backend eviduje právě jednu správnou objednávku pro potvrzení zákazníka, odpovídající izolovanou platbu a žádnou externí expedici."
   SHOP-PROMO-01:
     preflight:
       required_features: [commerce]
@@ -766,6 +1205,42 @@ scenarios:
       C1: "Platný kód má očekávaný dopad na cenu."
       C2: "Neplatný kód nemění cenu a vrací očekávaný důvod."
       C3: "Důkazy pocházejí z oddělených testovacích relací."
+  SHOP-PROMO-02:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Slevový kód s omezeným počtem použití v izolovaném prostředí test"
+      evidence: "Zůstatek limitu a záznamy čerpání po potvrzené objednávce, neplatném kódu a opuštění košíku"
+      settings: "Ověřovaný limit, platný a neplatný testovací kód, korelace a pravidlo opuštění košíku"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [promotion]
+      dependencies: [SHOP-PROMO-01]
+    title: "Čerpání limitu slevového kódu"
+    source: promotions
+    criteria:
+      C1: "Dokončená objednávka sníží limit právě o jedno použití svázané s objednávkou."
+      C2: "Neplatný kód je odmítnut a limit ani počet čerpání se nezmění."
+      C3: "Opuštěný košík po uplynutí projektové lhůty dodržuje pravidlo čerpání limitu."
+      C4: "Důkazy pocházejí ze tří oddělených relací izolované kampaně bez čerpání mimo test."
+  SHOP-STOCK-01:
+    preflight:
+      required_features: [commerce]
+      url_scope: configured
+      applies_to: "Rezervace skladového množství košíkem v izolovaném prostředí test"
+      evidence: "Skladový stav před rezervací, aktivní rezervace a uvolnění po odebrání nebo expiraci"
+      settings: "SKU, varianta, množství, sklad a korelační ID"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [stock_reservation]
+      dependencies: [UX-WIKI-03]
+    title: "Rezervace skladu a uvolnění rezervovaných kusů"
+    source: stock_reservation
+    criteria:
+      C1: "Každý košík rezervuje očekávané množství správné varianty ve správném skladu."
+      C2: "Odebrání položky uvolní odpovídající rezervaci a obnoví dostupné množství."
+      C3: "Po vypršení rezervace se stejné kusy uvolní a vrátí do dostupného množství."
+      C4: "Ověření proběhne ve dvou oddělených košících a rezervacích v izolovaném skladu."
   SHOP-FEED-01:
     preflight:
       required_features: [product_feed]
@@ -800,6 +1275,83 @@ scenarios:
     criteria:
       C1: "Název a povolené parametry události odpovídají specifikaci."
       C2: "Příjemce potvrdil očekávaný počet událostí se správným korelačním ID."
+  WEB-MEASURE-02:
+    preflight:
+      required_features: [analytics]
+      url_scope: configured
+      applies_to: "Test zachycení analytické události před odesláním"
+      evidence: "Zachycený obsah a počty zachycených a předaných událostí"
+      settings: "Očekávaný název, povolené parametry a korelační ID"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [analytics]
+      dependencies: []
+    title: "Obsah analytické události bez doručení"
+    source: analytics
+    criteria:
+      C1: "Název, povolené parametry a korelace zachycené události odpovídají profilu."
+      C2: "Jeden pokus je zachycen před síťovým odesláním a žádný není předán."
+  WEB-MEASURE-03:
+    preflight:
+      required_features: [analytics]
+      url_scope: configured
+      applies_to: "Doručení analytické události izolovanému příjemci v prostředí test"
+      evidence: "Zachycená událost a potvrzení testovacího příjemce s korelací a počtem"
+      settings: "Očekávaná událost, korelační ID a identifikátor testovacího příjemce"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [analytics]
+      dependencies: []
+    title: "Doručení analytické události izolovanému příjemci"
+    source: analytics
+    criteria:
+      C1: "Název, povolené parametry a korelace zachycené události odpovídají profilu."
+      C2: "Izolovaný příjemce získal právě jednu odpovídající událost a žádná neodešla mimo něj."
+  WEB-MEASURE-04:
+    preflight:
+      required_features: [analytics]
+      url_scope: configured
+      applies_to: "Síťové odeslání analytické události do izolovaného kolektoru v prostředí test"
+      evidence: "Záznam události a směrování v klientském síťovém záznamu"
+      settings: "Název a parametry události, korelace a identifikátor schváleného kolektoru"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [analytics]
+      dependencies: []
+    title: "Testovací odeslání analytické události"
+    source: analytics
+    criteria:
+      C1: "Odeslaná událost odpovídá názvu, korelaci a očekávaným parametrům."
+      C2: "Klient odešle právě jeden požadavek do izolovaného kolektoru a žádný mimo něj."
+  WEB-MEASURE-05:
+    preflight:
+      required_features: [analytics]
+      url_scope: configured
+      applies_to: "Příjem v izolovaném analytickém kolektoru po úspěšném odeslání události"
+      evidence: "Korelované potvrzení ze záznamu kolektoru s obsahem události a počtem přijetí"
+      settings: "Název a parametry události, korelace a identifikátor schváleného kolektoru"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [analytics]
+      dependencies: [WEB-MEASURE-04]
+    title: "Serverové ověření příjmu analytické události"
+    source: analytics
+    criteria:
+      C1: "Izolovaný kolektor eviduje právě jednu očekávanou událost se stejnou korelací a žádné doručení mimo testovací kolektor."
+  WEB-CONSENT-00:
+    preflight:
+      url_scope: configured
+      applies_to: "Vstupní stránka a souhlas s měřicími cookies v čisté relaci"
+      evidence: "Názvy založených cookies, měřicí cookies a viditelné prvky pro souhlas"
+      settings: "Selektory lišty a voleb a schválené prefixy měřicích cookies"
+      capture_kinds: []
+      evidence_source: browser_interaction
+      profile_fields: [applicable, interaction]
+      dependencies: []
+    title: "Měřicí cookies bez nabídky souhlasu"
+    source: interaction
+    criteria:
+      C1: "Pokud se založí měřicí cookies, zobrazí se nabídka nebo ovládání souhlasu."
   WEB-CONSENT-01:
     preflight:
       required_features: [consent]
@@ -811,11 +1363,66 @@ scenarios:
       evidence_source: interaction
       profile_fields: [applicable]
       dependencies: []
+      conditional_dependencies: {"WEB-CONSENT-00 selected": [WEB-CONSENT-00]}
     title: "Uložení a změna volby souhlasu"
     source: interaction
     criteria: {C1: rejected_choice_persists, C2: configured_measurement_cookies_absent}
+  WEB-CONSENT-02:
+    preflight:
+      required_features: [consent, analytics]
+      url_scope: configured
+      applies_to: "Serverové uložení odmítnutí analytiky v izolovaném prostředí test"
+      evidence: "Zápis, opětovné čtení ze serveru a nulový příjem měření po odmítnutí"
+      settings: "Syntetický identifikátor subjektu, korelace, měřená akce a testovací příjemce"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [consent]
+      dependencies: []
+      conditional_dependencies: {"WEB-CONSENT-00 selected": [WEB-CONSENT-00]}
+    title: "Serverový souhlas a blokace analytiky po odmítnutí"
+    source: consent
+    criteria:
+      C1: "Server uložil odmítnutí analytiky pro stejný subjekt a korelační ID."
+      C2: "Opětovné načtení použije shodný uložený stav odmítnutí ze serveru."
+      C3: "Po vyvolání měřené akce nedorazí žádná událost k testovacímu příjemci ani mimo něj."
+  WEB-CONSENT-03:
+    preflight:
+      required_features: [consent]
+      url_scope: configured
+      applies_to: "Odeslání odmítnutí analytiky v prostředí test"
+      evidence: "Zadaná volba, zachycený požadavek a stav HTTP odpovědi"
+      settings: "Syntetický identifikátor subjektu a korelační ID"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [consent]
+      dependencies: []
+      conditional_dependencies: {"WEB-CONSENT-00 selected": [WEB-CONSENT-00]}
+    title: "Odeslání odmítnutí analytiky"
+    source: consent
+    criteria:
+      C1: "Odeslaná volba odmítá analytiku pro správný subjekt a korelační ID."
+      C2: "Jeden požadavek se stejnou korelací obdržel úspěšnou HTTP odpověď."
+  WEB-CONSENT-04:
+    preflight:
+      required_features: [consent, analytics]
+      url_scope: configured
+      applies_to: "Serverové ověření po úspěšném odeslání odmítnutí v prostředí test"
+      evidence: "Zápis, opětovné čtení ze serveru a nulový příjem měření po odmítnutí"
+      settings: "Stejný subjekt a korelace, měřená akce a testovací příjemce"
+      capture_kinds: []
+      evidence_source: project_evidence
+      profile_fields: [consent]
+      dependencies: [WEB-CONSENT-03]
+      conditional_dependencies: {"WEB-CONSENT-00 selected": [WEB-CONSENT-00]}
+    title: "Serverové ověření uloženého odmítnutí a blokace analytiky"
+    source: consent
+    criteria:
+      C1: "Server uložil odmítnutí pro subjekt a korelaci úspěšného odeslání."
+      C2: "Opětovné načtení použije shodný uložený stav odmítnutí ze serveru."
+      C3: "Po vyvolání měřené akce nedorazí žádná událost k testovacímu příjemci ani mimo něj."
   AI-SEARCH-04:
     preflight:
+      requires_variants: languages
       url_scope: configured
       applies_to: "Schválené měření odpovědí pro více trhů"
       evidence: "Uložené odpovědi pro všechny požadované jazyky"

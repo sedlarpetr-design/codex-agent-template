@@ -4,20 +4,99 @@ from copy import deepcopy
 import json
 import os
 import sqlite3
+from urllib.parse import urlsplit
 
 from core.llm_routing import resolve_model_route
 
+from . import consent, journeys, registration, shop_search
 from .capture import plan as capture_plan, read_blob, scoped_url
 from .language_checks import CHECKS
 from .preflight import prepare, save_setup, validate_preflight
 from .reporting import enqueue_notification, enqueue_report
 from .scenarios import load_catalog
 from .transport import http_collect
-from .workflow import SNAPSHOT_MEASUREMENTS, _completed_artifact, _validate_catalogue, enqueue_capture, enqueue_catalogue, enqueue_interaction, read_snapshot, keep_lease
+from .variants import profile_with_confirmations
+from .workflow import SNAPSHOT_MEASUREMENTS, _completed_artifact, _validate_catalogue, enqueue_capture, enqueue_catalogue, enqueue_interaction, read_snapshot, keep_lease, project_journey_contexts, validate_web_prerequisites
 
 
-def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=None, artifact_root=None):
+def _origin(url):
+    if not isinstance(url, str):
+        raise ValueError("The audit environment requires an HTTP(S) URL")
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+        raise ValueError("The audit environment requires an HTTP(S) URL without credentials")
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    return parsed.scheme, parsed.hostname, port
+
+
+def _validate_profile_environment(scope, profile):
+    selections = profile.get("scenarios")
+    if isinstance(selections, dict) and scope.get("environment") != "test":
+        for identity in (journeys.CONTACT_FORM_COMBINED, journeys.CONTACT_FORM_WEB, journeys.CONTACT_FORM_RECEIPT):
+            if identity in selections:
+                raise ValueError(f"{identity} requires environment test")
+
+    if "environment" not in profile:
+        return
+    environment = profile["environment"]
+    if not isinstance(environment, dict) or set(environment) != {"name", "origin"}:
+        raise ValueError("Profile environment requires name and origin")
+    name, url = environment["name"], environment["origin"]
+    if not isinstance(name, str) or not name.strip() or name != scope.get("environment"):
+        raise ValueError("Profile environment name does not match the audit scope")
+    origin = _origin(url)
+    parsed = urlsplit(url)
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment or "?" in url or "#" in url:
+        raise ValueError("Profile environment origin must contain only scheme, host and optional port")
+    if _origin(scope.get("primary_url")) != origin:
+        raise ValueError("Primary URL does not match the profile environment origin")
+
+    if not isinstance(selections, dict):
+        return
+    for identity in (journeys.CONTACT_FORM_COMBINED, journeys.CONTACT_FORM_WEB, "SHOP-REG-03", registration.SUBMISSION):
+        settings = selections.get(identity)
+        action = settings.get("interaction") if isinstance(settings, dict) else None
+        if not isinstance(action, dict):
+            continue
+        expected = action.get("expected")
+        if not isinstance(expected, dict):
+            raise ValueError("Test submission requires a configured destination and receipt")
+        urls = [action.get("url") or settings.get("url") or scope["primary_url"], expected.get("post_url")]
+        if identity != registration.SUBMISSION:
+            urls.append(expected.get("receipt_url"))
+        if any(_origin(candidate) != origin for candidate in urls):
+            raise ValueError(f"{identity} destinations must match the profile environment origin")
+
+
+def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=None, artifact_root=None,
+                    variant_config_path=None):
     """Submit a configured setup or enqueue the existing explicitly mapped profile."""
+    if variant_config_path is not None and profile.get("preflight") is None:
+        raise ValueError("Variant configuration requires a preflight profile")
+    profile = profile_with_confirmations(scope, profile, variant_config_path)
+    profile = consent.with_precheck(profile)
+    _validate_profile_environment(scope, profile)
+    selections = profile.get("scenarios")
+    if isinstance(selections, dict):
+        shop_search.validate_selection(selections)
+        project_journey_contexts(scope, selections)
+        validate_web_prerequisites(selections)
+        for identity in journeys.SPLIT_CONTACT_FORM & selections.keys():
+            settings = selections[identity]
+            journeys.validate_contact_form_profile(identity, settings)
+            if identity == journeys.CONTACT_FORM_WEB:
+                _validate_interaction(identity, settings, settings.get("interaction"), scope)
+        journeys.validate_contact_form_selection(selections)
+        for identity in registration.SCENARIOS & selections.keys():
+            settings = selections[identity]
+            registration.validate_profile(identity, settings)
+            if settings.get("interaction"):
+                _validate_interaction(identity, settings, settings["interaction"], scope)
+            if identity in registration.FOLLOWUPS:
+                registration.receipt_options(identity, settings.get("registration_receipt"), scope)
+            if identity == registration.ACTIVATION:
+                registration.activation_options(settings.get("registration_activation"), scope)
+        registration.validate_selection(selections)
     if profile.get("preflight") is None:
         return _enqueue_profile(queue, scope, profile, map_job_id=map_job_id, snapshot_job_id=snapshot_job_id)
     if snapshot_job_id is not None:
@@ -36,13 +115,14 @@ def enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=N
     start = enqueue_notification(queue, run_id, "start") if profile.get("notify") else None
     identity = f"{run_id}-web-setup"
     payload = {"kind": "web_setup", "staged": True, "scope": scope, "profile": profile,
-               "map_job_id": map_job_id}
+               "map_job_id": map_job_id, "require_variant_confirmation": True}
     try:
         queue.enqueue(id=identity, task=identity, role="koordinator", resource="cpu", phase="specialist",
                       domain="web_tester", payload=payload, depends_on=[(start, False)] if start else ())
     except sqlite3.IntegrityError:
         row = queue.get_job(identity)
-        if not row or json.loads(row["payload"]) != payload:
+        legacy = {key: value for key, value in payload.items() if key != "require_variant_confirmation"}
+        if not row or json.loads(row["payload"]) not in (payload, legacy):
             raise
     return {"setup_job_id": identity, "map_job_id": f"{run_id}-web-map",
             "plan_job_id": f"{run_id}-web-plan", "jobs": {key: f"{run_id}-{key}" for key in selections}}
@@ -100,17 +180,63 @@ def _setup_step(checkpoint, key, inspect):
         raise ValueError(f"Invalid preflight configuration: {key}")
 
 
-def _validate_interaction(identity, settings, action):
+def _validate_interaction(identity, settings, action, scope):
     if settings.get("interaction_id") or not isinstance(action, dict):
         raise ValueError(f"Invalid interaction settings for {identity}")
+    if identity == journeys.CONTACT_FORM_WEB:
+        expected = action.get("expected")
+        if (action.get("action") != journeys.CONTACT_FORM_ACTION or not isinstance(expected, dict)
+                or not all(isinstance(expected.get(field), str) and expected[field].strip() for field in (
+                    "post_url", "receipt_url", "correlation_selector", "submit_selector",
+                    "confirmation_selector", "confirmation_text",
+                ))):
+            raise ValueError(f"{identity} requires its own isolated form submission settings")
+        journeys.contact_form_target({
+            **action, "url": action.get("url") or settings.get("url") or scope.get("primary_url"),
+            "profile_context": settings.get("profile_context"),
+        }, scope)
+        return
+    if action.get("action") in registration.ACTIONS.values():
+        if registration.ACTIONS.get(identity) != action["action"]:
+            raise ValueError("Registration interaction belongs to a different catalogue scenario")
+        descriptor = _registration_descriptor(identity, settings, action, scope)
+        registration.validate_descriptor(descriptor)
+        scoped_url(descriptor["url"], scope)
+        if action["action"] == registration.ACTIONS["SHOP-REG-03"]:
+            fields = ("post_url",) if identity == registration.SUBMISSION else ("post_url", "receipt_url")
+            for field in fields:
+                scoped_url(action["expected"][field], scope)
+        return
+    if action.get("action") == consent.PRECHECK_ACTION:
+        if identity != consent.PRECHECK:
+            raise ValueError(f"Consent precheck belongs to {consent.PRECHECK}")
+        consent.validate_precheck_options(action.get("expected"))
+        return
+    if action.get("action") == shop_search.ACTION:
+        if identity != shop_search.SCENARIO:
+            raise ValueError("Shop search interaction belongs to SHOP-SEARCH-01")
+        shop_search.validate_expected(action.get("expected"))
+        shop_search.saved_product_requests(action["expected"], scope, action.get("profile", "default"))
+        return
     if action.get("action") not in {"criterion_journey", "keyboard_journey",
                                     "language_switch", "cross_browser_journey", "reject_consent", "isolated_form_submission", "secure_navigation", "mapped_language_switch"}:
         raise ValueError(f"Unknown browser interaction for {identity}")
     if not isinstance(action.get("expected"), dict):
         raise ValueError(f"Missing browser expectations for {identity}")
 
+def _registration_descriptor(identity, settings, action, scope):
+    descriptor = {**action, "url": action.get("url") or settings.get("url") or scope.get("primary_url"),
+            "environment": scope.get("environment"), "site_id": scope.get("site_id"),
+            "run_id": scope.get("run_id"), "profile_context": settings.get("profile_context")}
+    descriptor.pop("submission_only", None)
+    if identity == registration.SUBMISSION:
+        descriptor["submission_only"] = True
+    return descriptor
+
+
 def _check_setup_scenarios(scope, profile):
     selections = deepcopy(profile["scenarios"])
+    shop_search.validate_selection(selections)
     if "UX-LANG-02A" in selections:
         pairing = selections["UX-LANG-02A"].setdefault("language", {})
         if "pairs" not in pairing:
@@ -127,7 +253,7 @@ def _check_setup_scenarios(scope, profile):
             scoped_url(url, scope)
         interaction = settings.get("interaction")
         if interaction is not None:
-            _validate_interaction(identity, settings, interaction)
+            _validate_interaction(identity, settings, interaction, scope)
             if "url" in interaction:
                 scoped_url(interaction["url"], scope)
         for binding in (settings.get("measurements") or {}).values():
@@ -167,6 +293,7 @@ def _run_local_setup(queue, job, payload, root):
         configuration_ref = save_setup(root, {
             "schema_version": 1, "scope": scope, "profile": profile,
             "map_job_id": payload["map_job_id"],
+            **({"require_variant_confirmation": True} if payload.get("require_variant_confirmation") else {}),
         })
         map_job_id = f"{scope['run_id']}-web-map"
         _enqueue_stage(queue, map_job_id, "web_discovery", configuration_ref, job["id"],
@@ -184,6 +311,26 @@ def check_output_settings(profile):
         raise ValueError("notify and finalize_report must be boolean")
 
 
+def _pending_variant_plan(queue, scope, profile, observed, job):
+    run_id = scope["run_id"]
+    pending = list(profile["scenarios"])
+    questions = observed["configuration_questions"]
+    plan = {"status": "configuration_required", "capture_id": None, "jobs": {},
+            "setup_ref": scope["observed_map_ref"], "pending_scenarios": pending,
+            "configuration_questions": questions}
+    if profile.get("finalize_report"):
+        plan["report_job_id"] = enqueue_report(
+            queue, run_id, {}, setup_ref=plan["setup_ref"], configuration_questions=questions,
+            pending_scenarios=pending, plan_id=job["id"],
+        )
+    if profile.get("notify"):
+        plan["notification_jobs"] = {
+            "start": f"{run_id}-web-notify-start",
+            "end": enqueue_notification(queue, run_id, "end", setup_id=job["id"], report_id=plan.get("report_job_id")),
+        }
+    return plan
+
+
 def run_preflight_stage(queue, job, payload, root):
     from .checkpoints import stage_checkpoint
 
@@ -198,13 +345,16 @@ def run_preflight_stage(queue, job, payload, root):
         if mapping:
             observed = prepare(root, scope, profile["preflight"],
                                fetch=keep_lease(queue, job, http_collect),
-                               checkpoint=stage_checkpoint(queue, job))
+                               checkpoint=stage_checkpoint(queue, job),
+                               require_variant_confirmation=settings.get("require_variant_confirmation", False))
             map_ref = save_setup(root, observed)
             identity = f"{scope['run_id']}-web-plan"
             _enqueue_stage(queue, identity, "web_capture_plan", configuration_ref, job["id"],
                            notify=profile.get("notify", False), map_id=job["id"])
             result = {"observed_map_ref": map_ref, "configuration_ref": configuration_ref,
                       "coverage": observed["coverage"], "plan_job_id": identity}
+            if observed.get("configuration_questions"):
+                result["configuration_questions"] = observed["configuration_questions"]
         else:
             mapping_result = _completed_artifact(queue, payload["map_id"])
             if mapping_result["configuration_ref"] != configuration_ref:
@@ -212,8 +362,11 @@ def run_preflight_stage(queue, job, payload, root):
             observed = json.loads(read_blob(root, mapping_result["observed_map_ref"]))
             scope = {**scope, "configuration_ref": configuration_ref,
                      "observed_map_ref": mapping_result["observed_map_ref"]}
-            result = _enqueue_profile(queue, scope, profile, map_job_id=settings["map_job_id"],
-                                      setup=observed, root=root, setup_id=job["id"])
+            if observed.get("required_variant_confirmations"):
+                result = _pending_variant_plan(queue, scope, profile, observed, job)
+            else:
+                result = _enqueue_profile(queue, scope, profile, map_job_id=settings["map_job_id"],
+                                          setup=observed, root=root, setup_id=job["id"])
             result.update(configuration_ref=configuration_ref, map_job_id=payload["map_id"])
     except (OSError, ValueError, TypeError, KeyError) as error:
         return _stage_error(queue, job, scope, profile, stage, error)
@@ -264,6 +417,10 @@ def _enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=
     if type(finalize_report) is not bool:
         raise ValueError("finalize_report must be a boolean")
     selections = deepcopy(profile.get("scenarios"))
+    if isinstance(selections, dict):
+        shop_search.validate_selection(selections)
+    if setup is not None and setup.get("effective_languages"):
+        scope = {**scope, "content_languages": setup["effective_languages"]}
     if setup is not None and "UX-LANG-02A" in selections:
         pairing = selections["UX-LANG-02A"].setdefault("language", {})
         if "pairs" not in pairing:
@@ -279,10 +436,19 @@ def _enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=
             metadata = catalogue.get(identity, {}).get("preflight", {})
             missing = next((name for name in metadata.get("required_features", [])
                             if setup["configured_features"].get(name) is False), None)
-            if identity not in CHECKS and (missing or settings.get("preflight_urls") == []):
+            dimension = metadata.get("requires_variants")
+            variants = setup.get("site_variants", {}).get(dimension, {})
+            reason, details = None, {}
+            if variants.get("state") == "single":
+                reason = "single_language" if dimension == "languages" else "single_currency"
+                details = {"observed_variants": variants["observed"]}
+                if variants.get("source") == "manual":
+                    details.update(confirmed_variants=variants["confirmed"], source="manual")
+            elif identity not in CHECKS and (missing or settings.get("preflight_urls") == []):
+                reason = f"feature_disabled:{missing}" if missing else "empty_scenario_scope"
+            if reason:
                 setup["scenario_evidence"][identity] = {
-                    "state": "not_applicable", "requests": [],
-                    "reason": f"feature_disabled:{missing}" if missing else "empty_scenario_scope",
+                    "state": "not_applicable", "requests": [], "reason": reason, **details,
                 }
                 settings["preflight_not_applicable"] = True
     _validate_catalogue(selections, capture_available=True)
@@ -291,7 +457,7 @@ def _enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=
         [row["url"] for row in setup["inventory"]] if setup is not None else None
     )
     requests = list(profile.get("capture_requests", ()))
-    if CHECKS.keys() & selections.keys():
+    if any(not selections[key].get("preflight_not_applicable") for key in CHECKS.keys() & selections.keys()):
         language = selections["UX-LANG-02A"]["language"]
         if language.get("mapping_unavailable"):
             requests.append({"url": scope["primary_url"], "kinds": ["html", "http"]})
@@ -299,6 +465,7 @@ def _enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=
             requests.extend({"url": scoped_url(pair[field], scope), "kinds": ["html", "http"]}
                             for field in ("url", "target_url") if pair[field] is not None)
     prepared, actions = {}, {}
+    product_requests = []
     for identity, settings in selections.items():
         settings = dict(settings)
         binding_profile = settings.get("browser_profile", "default")
@@ -359,28 +526,56 @@ def _enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=
                                  "kinds": ["file", "http"] if name == "file.sitemap_urls" else [kind]})
         action = settings.pop("interaction", None)
         if identity == "UX-LANG-01" and settings.get("variant") == "mapped":
-            languages = scope.get("content_languages")
-            if (mapped_urls is None or not isinstance(languages, list)
-                    or len(set(languages)) < 2 or settings.get("interaction_id")):
+            languages = scope.get("content_languages", [])
+            if mapped_urls is None or not isinstance(languages, list) or settings.get("interaction_id"):
                 raise ValueError("Mapped language switching requires a pinned map and explicit languages")
+            if len(set(languages)) < 2:
+                awaiting_languages = setup is not None and any(
+                    item["field"] == "preflight.confirmed_variants.languages"
+                    for item in setup.get("configuration_questions", ())
+                )
+                if not awaiting_languages:
+                    raise ValueError("Mapped language switching requires at least two languages")
+                requests.append({"url": scope["primary_url"], "kinds": ["html"]})
+                prepared[identity] = settings
+                continue
             if action is not None and (not isinstance(action, dict) or action.get("action") != "mapped_language_switch"):
                 raise ValueError("Mapped language switching cannot use a single-page interaction")
             action = action or {"action": "mapped_language_switch", "expected": {}}
             requests.extend({"url": url, "kinds": ["html"]}
                             for url in mapped_urls)
         if action is not None:
-            _validate_interaction(identity, settings, action)
+            _validate_interaction(identity, settings, action, scope)
+            if identity in registration.ACTIONS:
+                action = _registration_descriptor(identity, settings, action, scope)
             action = {**action, "environment": scope["environment"], "run_id": scope["run_id"]}
             action["url"] = scoped_url(action.get("url") or settings.get("url") or scope["primary_url"], scope)
-            if action["action"] == "isolated_form_submission":
-                if identity != "WEB-FORM-03":
-                    raise ValueError("Isolated submission is reserved for WEB-FORM-03")
+            if action["action"] == journeys.CONTACT_FORM_ACTION:
+                if identity not in {journeys.CONTACT_FORM_COMBINED, journeys.CONTACT_FORM_WEB}:
+                    raise ValueError("Isolated submission belongs to a contact form submission scenario")
                 action["profile_context"] = settings.get("profile_context")
+                action["site_id"] = scope["site_id"]
+                action.pop("contact_form_web", None)
+                if identity == journeys.CONTACT_FORM_WEB:
+                    action["contact_form_web"] = True
             action.setdefault("profile", binding_profile)
             requests.append({"url": action["url"], "profile": action["profile"], "kinds": ["html"]})
+            if identity == shop_search.SCENARIO:
+                product_requests = shop_search.saved_product_requests(action["expected"], scope, action["profile"])
             actions[identity] = action
         prepared[identity] = settings
 
+    historical = None
+    if product_requests:
+        saved = actions[shop_search.SCENARIO]['expected']['saved_product_details']
+        if saved.get('prior_capture_ids'):
+            live_pages = {(request['url'], request.get('profile', 'default')) for request in requests}
+            eligible = [request for request in product_requests
+                        if (request['url'], request['profile']) not in live_pages]
+            if eligible:
+                historical = {'capture_ids': list(dict.fromkeys(saved['prior_capture_ids'])),
+                              'requirements': eligible, 'max_age_seconds': saved.get('max_age_hours', 24) * 3600}
+        requests.extend(product_requests)
     setup_ref = None
     if setup is not None:
         setup["capture_requirements"] = capture_plan(requests, scope) if requests else []
@@ -410,17 +605,48 @@ def _enqueue_profile(queue, scope, profile, *, map_job_id=None, snapshot_job_id=
     if snapshot_job_id is not None:
         capture_id = snapshot_job_id
     else:
-        capture_id = enqueue_capture(queue, scope, requests, map_job_id=map_job_id,
+        capture_id = enqueue_capture(queue, scope, requests, map_job_id=map_job_id, historical=historical,
                                      start_id=None if setup_id else notification_start, setup_id=setup_id) if requests else None
+    depends_on_product = prepared.get(shop_search.SCENARIO, {}).get("requires_product_search") and shop_search.SCENARIO in actions
+    deferred = prepared.pop(shop_search.SCENARIO) if depends_on_product else None
+    deferred_action = actions.pop(shop_search.SCENARIO) if deferred is not None else None
+    start_id = None if setup_id else notification_start
+    catalogue_args = {"capture_id": capture_id, "content_route": content_route, "setup_ref": setup_ref,
+                      "start_id": start_id, "setup_id": setup_id, "scope": scope}
+    jobs = {}
+    if consent.PRECHECK in prepared:
+        settings = prepared.pop(consent.PRECHECK)
+        action = actions.pop(consent.PRECHECK, None)
+        if action is not None:
+            settings["interaction_id"] = enqueue_interaction(
+                queue, action, capture_id=capture_id, start_id=start_id, setup_id=setup_id,
+            )
+        jobs.update(enqueue_catalogue(queue, scope["run_id"], {consent.PRECHECK: settings}, **catalogue_args))
+    gate = jobs.get(consent.PRECHECK)
     for identity, action in actions.items():
-        prepared[identity]["interaction_id"] = enqueue_interaction(queue, action, capture_id=capture_id, start_id=None if setup_id else notification_start, setup_id=setup_id)
-    jobs = enqueue_catalogue(queue, scope["run_id"], prepared, capture_id=capture_id, content_route=content_route,
-                             setup_ref=setup_ref, start_id=None if setup_id else notification_start, setup_id=setup_id)
+        prepared[identity]["interaction_id"] = enqueue_interaction(
+            queue, action, capture_id=capture_id, start_id=start_id, setup_id=setup_id,
+            consent_gate=gate if identity in consent.GATED_SCENARIOS else None,
+        )
+    if prepared:
+        jobs.update(enqueue_catalogue(queue, scope["run_id"], prepared, consent_gate=gate, **catalogue_args))
+    if deferred is not None:
+        deferred["interaction_id"] = enqueue_interaction(
+            queue, deferred_action, capture_id=capture_id, start_id=start_id, setup_id=setup_id,
+            product_predecessor=jobs[shop_search.PREDECESSOR],
+        )
+        jobs.update(enqueue_catalogue(queue, scope["run_id"], {shop_search.SCENARIO: deferred}, **catalogue_args))
     plan = {"capture_id": capture_id, "jobs": jobs}
     if setup_ref is not None:
         plan["setup_ref"] = setup_ref
+    questions = setup.get("configuration_questions", []) if setup else []
+    if questions:
+        plan["configuration_questions"] = questions
     if finalize_report:
-        plan["report_job_id"] = enqueue_report(queue, scope["run_id"], jobs, setup_ref=setup_ref, capture_id=capture_id)
+        plan["report_job_id"] = enqueue_report(
+            queue, scope["run_id"], jobs, setup_ref=setup_ref, capture_id=capture_id,
+            configuration_questions=questions,
+        )
     if notify:
         plan["notification_jobs"] = {
             "start": notification_start,

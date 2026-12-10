@@ -65,3 +65,5 @@ Verzi najdeš v [VERSION](VERSION). Historii změn obsahuje
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Volitelné webové kontroly, sběr a scénáře popisuje [návod ke společným webovým kontrolám](docs/WEB_AUDIT.md).
+
+Společné rozhraní popisuje [návod k doručování oznámení a žádostí o zásah](docs/COMMUNICATION.md).

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.10.0
+
+- Require confirmed languages and currencies before a new preflight run schedules scenarios for an unconfigured environment. The initial survey records configuration questions, and shops or sites with commerce disabled follow their configured applicability.
+- Add a local Web Tester configuration page that displays evidence and saves reviewed language and currency confirmations and history to versioned, per-environment YAML files.
+- Extend the Web Tester registry with currency and exchange-rate checks, product-filter persistence, registration and account activation, isolated order and return journeys, analytics, consent, promotions, and stock reservations.
+- Track web submissions and follow-up checks separately. Server-side checks use matching run evidence and queue dependencies. Contact-form receipt recovery uses the original reservation without repeating the submission.
+- Add a shared communication and operation catalogue with delivery audit, operator-approved recovery, and scoped access for project integrations.
+
 ## 2.9.0
 
 - Split offline Web Tester setup, resumable site discovery, capture planning, and shared evidence collection into separate queue jobs.

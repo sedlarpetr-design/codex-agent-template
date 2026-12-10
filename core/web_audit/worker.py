@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 
 from .capture import put_blob
+from .consent import PRECHECK_ACTION as CONSENT_PRECHECK_ACTION, collect_precheck
 from .content_review import review_locally
+from .registration import registration_preview, registration_submission
+from .shop_search import shop_search_journey
 from .journeys import criterion_journey, cross_browser_journey, keyboard_journey, language_switch, isolated_form_submission, secure_navigation
 from .transport import browser_collect, http_collect
 from .workflow import handle_job
@@ -40,10 +43,14 @@ def handle(queue, job):
     def interact(descriptor, manifest):
         collector = {
             "reject_consent": collect_consent,
+            CONSENT_PRECHECK_ACTION: collect_precheck,
             "keyboard_journey": keyboard_journey,
             "language_switch": language_switch,
             "criterion_journey": criterion_journey,
             "isolated_form_submission": isolated_form_submission,
+            "registration_preview": registration_preview,
+            "registration_submission": registration_submission,
+            "shop_search": shop_search_journey,
             "secure_navigation": secure_navigation,
             "cross_browser_journey": cross_browser_journey,
         }.get(descriptor.get("action"))
@@ -61,9 +68,14 @@ def handle(queue, job):
         scope = manifest["scope"]
         if any(descriptor[key] != scope[key] for key in ("environment", "run_id")):
             return {}
-        if not any(row["url"] == descriptor.get("url") and row["profile"] == descriptor["profile"]
-                   for row in manifest["artifacts"]):
+        receipt_only = descriptor.get("action") == "isolated_form_submission" and descriptor.get("receipt_only") is True
+        if not receipt_only and not any(
+            row["url"] == descriptor.get("url") and row["profile"] == descriptor["profile"]
+            for row in manifest["artifacts"]
+        ):
             return {}
+        if descriptor['action'] == 'shop_search':
+            return shop_search_journey(descriptor, scope, root, manifest=manifest)
         return collector(descriptor, scope, root)
 
     payload = json.loads(job["payload"])

@@ -2,20 +2,31 @@
 
 from hashlib import sha256
 import json
+import re
 import sqlite3
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import time
 
+from core.communication import CommunicationEvent, configured_sender, deliver, project_name
 from core.job_errors import RecoverableJobError
 
 
-def enqueue_report(queue, run_id, jobs, *, setup_ref=None, capture_id=None):
+def enqueue_report(queue, run_id, jobs, *, setup_ref=None, capture_id=None, configuration_questions=(),
+                   pending_scenarios=(), plan_id=None):
     identity = f"{run_id}-web-report"
     payload = {"kind": "web_report", "run_id": run_id, "jobs": jobs,
                "setup_ref": setup_ref, "capture_id": capture_id}
+    if configuration_questions:
+        payload["configuration_questions"] = configuration_questions
+    if pending_scenarios:
+        payload["pending_scenarios"] = pending_scenarios
+    dependencies = [(ref, False) for ref in jobs.values()]
+    if plan_id:
+        dependencies.append((plan_id, True))
     try:
         queue.enqueue(id=identity, task=identity, role="koordinator", resource="verify_cpu", phase="finalize",
-                      domain="web_tester", depends_on=[(ref, False) for ref in jobs.values()], payload=payload)
+                      domain="web_tester", depends_on=dependencies, payload=payload)
     except sqlite3.IntegrityError:
         row = queue.get_job(identity)
         if not setup_ref or not row or json.loads(row["payload"]) != payload:
@@ -30,14 +41,25 @@ def write_report(queue, job, payload, artifact_root, catalogue_results):
         for scenario, identity in payload["jobs"].items()
     }
     report = {"run_id": payload["run_id"], "tests": tests}
+    if payload.get("configuration_questions"):
+        report["configuration_questions"] = payload["configuration_questions"]
+    if payload.get("pending_scenarios"):
+        report.update(status="configuration_required", pending_scenarios=payload["pending_scenarios"])
     if payload.get("setup_ref"):
         report["setup_ref"] = payload["setup_ref"]
-        if payload.get("capture_id"):
-            row = queue.get_job(payload["capture_id"])
-            if row and row.get("artifact"):
-                snapshot = json.loads(row["artifact"])
-                report["capture"] = {key: snapshot[key] for key in ("snapshot_ref", "requested", "gaps")
-                                     if key in snapshot}
+    if payload.get("capture_id"):
+        row = queue.get_job(payload["capture_id"])
+        if row and row.get("artifact"):
+            snapshot = json.loads(row["artifact"])
+            capture = {"job_id": payload["capture_id"]}
+            capture.update({key: snapshot[key] for key in ("snapshot_ref", "requested", "gaps") if key in snapshot})
+            reused = [item for item in snapshot.get("artifacts", ()) if item["run_id"] != payload["run_id"]]
+            if reused:
+                capture["reused_artifacts"] = [
+                    {key: item[key] for key in ("url", "profile", "kind", "run_id", "captured_at", "sha256")}
+                    for item in reused
+                ]
+            report["capture"] = capture
     data = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
     report_hash = sha256(data).hexdigest()
     directory = Path(artifact_root) / "reports" / sha256(job["id"].encode()).hexdigest() / report_hash
@@ -94,7 +116,7 @@ def enqueue_notification(queue, run_id, stage, *, jobs=None, report_id=None, set
     identity = f"{run_id}-web-notify-{stage}"
     refs = [report_id] if report_id else [*list((jobs or {}).values()), *([setup_id] if setup_id else [])]
     payload = {"kind": "web_notification", "run_id": run_id, "stage": stage,
-               "jobs": jobs or {}, "report_id": report_id, "setup_id": setup_id}
+               "jobs": jobs or {}, "report_id": report_id, "setup_id": setup_id, "communication_version": 1}
     if failure_stage is not None:
         payload["failure_stage"] = failure_stage
     if capture_id is not None:
@@ -106,17 +128,15 @@ def enqueue_notification(queue, run_id, stage, *, jobs=None, report_id=None, set
                       payload=payload)
     except sqlite3.IntegrityError:
         row = queue.get_job(identity)
-        if not row or json.loads(row["payload"]) != payload:
+        stored = json.loads(row["payload"]) if row else {}
+        if stored != payload and stored != {key: value for key, value in payload.items() if key != "communication_version"}:
             raise
     return identity
 
 
 def notify_run(queue, job, payload, send=None):
-    if send is None:
-        from notifier import send_run_notification
-
-        send = send_run_notification
     status, summary, path = "START", {}, None
+    reason = "run_started"
     if payload["stage"] == "end":
         outcomes = [queue.get_job(ref) for ref in payload["jobs"].values()]
         incomplete = [
@@ -125,37 +145,61 @@ def notify_run(queue, job, payload, send=None):
             and json.loads(row.get("artifact") or "{}").get("status") != "not_applicable"
         ]
         status = "INCOMPLETE" if incomplete else "DONE"
+        reason = "incomplete_scenarios" if incomplete else "run_completed"
         summary["scenarios"] = len(outcomes)
         if payload.get("setup_id"):
             setup = queue.get_job(payload["setup_id"])
+            details = json.loads(setup.get("artifact") or "{}")
             if setup["verdict"] != "SPLNĚNO":
                 status = "ERROR"
                 stage = payload.get("failure_stage", "setup")
+                reason = "setup_or_mapping_failed"
                 summary[stage] = f"{stage}_failed"
-                details = json.loads(setup.get("artifact") or "{}")
                 summary.update({key: details[key] for key in ("reason", "error_count", "error_limit", "last_reason")
                                 if key in details})
                 summary.update(details.get("job_error", {}))
+            elif details.get("status") == "configuration_required":
+                status = "INCOMPLETE"
+                reason = "configuration_required"
+                summary.update(setup=reason, reason=reason)
         if payload.get("capture_id"):
             capture = queue.get_job(payload["capture_id"])
             if capture["verdict"] != "SPLNĚNO":
                 status = "ERROR"
-                summary["capture"] = "capture_failed"
+                reason = "capture_failed"
+                summary["capture"] = reason
                 details = json.loads(capture.get("artifact") or "{}")
                 summary.update(details.get("job_error", {}))
         if payload["report_id"]:
             row = queue.get_job(payload["report_id"])
             report = json.loads(row["artifact"]) if row.get("artifact") else {}
-            if report.get("status") == "report_saved":
+            if row["state"] == "done" and row["verdict"] == "SPLNĚNO" and report.get("status") == "report_saved":
                 path = report["path"]
             else:
                 status = "ERROR"
-                summary["report"] = report.get("status", "report_not_saved")
+                reason = "report_not_saved"
+                summary["report"] = report.get("status", reason)
                 summary.update(report.get("job_error", {}))
-    result = send(payload["run_id"], status, summary, path)
-    sent = result.get("sent") is True
+    public_details = {
+        key: value for key, value in summary.items()
+        if key in {"scenarios", "setup", "map", "capture", "report", "reason", "error_count", "error_limit",
+                   "last_reason", "code", "severity", "job_id", "task_id", "role", "attempt", "max_attempts",
+                   "terminal", "retry_exhausted"}
+        and (type(value) in (bool, int) or isinstance(value, str) and re.fullmatch(r"[\w.-]{1,200}", value))
+    }
+    identity = job["id"]
+    if not queue.db.execute("SELECT 1 FROM communication_event WHERE id=?", (identity,)).fetchone():
+        kind = {"START": "run_started", "ERROR": "run_failed"}.get(status, "run_finished")
+        queue.publish_communication(CommunicationEvent(
+            identity, kind, time.time(), project_name("web_tester"), status, reason,
+            "web_tester", run_id=payload["run_id"], links=(path,) if path else (),
+            details=public_details or None,
+        ), report_job_id=payload["report_id"] if kind == "run_finished" else None)
+    sender = configured_sender if send is None else lambda event: send(event.run_id, status, summary, path)
+    result = deliver(queue, identity, sender)
+    sent = result["sent"]
     # Provider error messages can include a URL containing credentials.
     return queue.finish(job["id"], job["token"], {
         "status": status, "sent": sent, "reason": result.get("reason"), "summary": summary,
-        "delivery_status": "sent" if sent else "disabled" if result.get("reason") == "disabled" else "failed",
+        "delivery_status": result["delivery_status"],
     }, verdict="SPLNĚNO" if sent else "NEOVĚŘENO")

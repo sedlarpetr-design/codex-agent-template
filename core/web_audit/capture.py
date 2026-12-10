@@ -1,6 +1,6 @@
 """Plan evidence collection and store immutable, checksummed artifacts."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -91,35 +91,48 @@ def _reusable(row, scope, item, kind, now):
     if stamp.tzinfo is None or stamp > now:
         return False
     if scope.get("max_age_seconds") is not None:
-        return now - stamp <= timedelta(seconds=scope["max_age_seconds"])
+        return (now - stamp).total_seconds() <= scope["max_age_seconds"]
     return bool(scope.get("revision") or row.get("run_id") == scope["run_id"])
 
 
 def collect_snapshot(root, scope, requirements, collect, prior=(), *, now=None,
-                     max_artifact_bytes=2_000_000, checkpoint=None):
+                     max_artifact_bytes=2_000_000, checkpoint=None, historical=(), historical_max_age_seconds=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None or max_artifact_bytes < 1:
         raise ValueError("Capture requires an aware clock and a positive artifact limit")
     prior_by_page = {}
     for previous in prior:
         prior_by_page.setdefault((previous.get("url"), previous.get("profile")), []).append(previous)
+    historical_by_page = {}
+    historical_scope = scope
+    if historical_max_age_seconds is not None:
+        scope_age = scope.get("max_age_seconds")
+        age = historical_max_age_seconds if scope_age is None else min(scope_age, historical_max_age_seconds)
+        historical_scope = {**scope, "max_age_seconds": age}
+        for previous in historical:
+            historical_by_page.setdefault((previous["url"], previous["profile"]), []).append(previous)
     records, gaps = [], []
     requests = plan(requirements, scope)
     for item in requests:
-        compatible = prior_by_page.get((item["url"], item["profile"]), ())
+        page = (item["url"], item["profile"])
+        compatible = prior_by_page.get(page, ())
+        older = historical_by_page.get(page, ())
         if checkpoint is not None:
             def capture_item():
                 return collect_snapshot(root, scope, [item], collect, compatible, now=now,
-                                        max_artifact_bytes=max_artifact_bytes)
+                                        max_artifact_bytes=max_artifact_bytes, historical=older,
+                                        historical_max_age_seconds=historical_max_age_seconds)
 
             saved = checkpoint("capture", item, capture_item)
             records.extend(saved["artifacts"])
             gaps.extend(saved["gaps"])
             continue
+        candidates = [(row, scope) for row in compatible]
+        candidates.extend((row, historical_scope) for row in older)
         reuse = {}
         for kind in item["kinds"]:
-            for row in compatible:
-                if _reusable(row, scope, item, kind, now):
+            for row, reuse_scope in candidates:
+                if _reusable(row, reuse_scope, item, kind, now):
                     try:
                         data = read_blob(root, row["sha256"])
                     except (OSError, ValueError, KeyError):

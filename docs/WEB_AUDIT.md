@@ -1,5 +1,25 @@
 # Společné webové kontroly v šabloně
 
+[Nastavení a přejímka měn a kurzů e-shopu](WEB_PRICING.md)
+
+[Registrace bez odeslání a izolovaná testovací registrace](WEB_REGISTRATION.md)
+
+[Vyhledávání, filtry a stránkování v e-shopu](WEB_SEARCH.md)
+
+[Checkout před potvrzením a běžná objednávka v prostředí test](WEB_ORDER.md)
+
+[Slevové kódy a čerpání limitu v prostředí test](WEB_PROMOTIONS.md)
+
+[Rezervace skladu a uvolnění rezervovaných kusů](WEB_STOCK_RESERVATION.md)
+
+[Žádost o vrácení před odesláním a založení vratky v prostředí test](WEB_RETURNS.md)
+
+[Připravenost na AI nákupy a izolovaná testovací objednávka](WEB_AI_PURCHASE.md)
+
+[Analytické události před odesláním a doručení v prostředí test](WEB_ANALYTICS.md)
+
+[Předběžná kontrola cookies, odmítnutí a serverové ověření](WEB_CONSENT.md)
+
 Nainstaluj volitelné závislosti příkazem `python -m pip install -e ".[web-audit]"`.
 Pro místní prohlížečové testy přidej `python -m playwright install chromium firefox`.
 Pro test smíšeného obsahu musí být na PATH také OpenSSL.
@@ -17,10 +37,12 @@ Jednotkové testy se spouštějí příkazem
    Sloučí se podle URL a profilu. Souběžné stejné požadavky sdílí jednu úlohu.
    Pro pozdější rozšíření předej předchozí ID v `prior_capture_ids`. Doklad z
    mapování a opětovně použité soubory musí odpovídat rozsahu a čerstvosti.
+   Projektový profil `SHOP-SEARCH-01` může pro produktové detaily uvést
+   ID předchozích sběrů z `capture.job_id` v reportu. Podmínky uvádí
+   [návod k vyhledávání](WEB_SEARCH.md#opětovné-použití-uložených-detailů).
 3. Vyber konkrétní katalogová ID podle projektového profilu. Společný registr
-   [webových scénářů](../core/web_audit/scenarios.yaml) obsahuje 52 testovacích
-   a dvě obslužná ID. Z testovacích scénářů má 34 definovaná kritéria
-   a 18 je referenčních. Referenční položky se reportují jako `NESPUŠTĚNO`.
+   [webových scénářů](../core/web_audit/scenarios.yaml) obsahuje testovací
+   scénáře s ověřovacími kritérii a obslužné kroky pro mapování a sběr.
 4. Pro položky s ověřovacími kritérii používá hostitel `enqueue_catalogue` a
    předá mapu vybraných ID a jejich nastavení. `catalogue_results` vrátí
    výsledky pod stejnými ID a u nevybraných položek stav `NESPUŠTĚNO`.
@@ -29,6 +51,25 @@ Jednotkové testy se spouštějí příkazem
    `enqueue_interaction` dovoluje více ověřením sdílet jeden kompatibilní
    záznam podle prostředí, běhu, profilu, akce a očekávání. Test odeslání
    vyžaduje izolovaného příjemce, potvrzené oprávnění a korelační ID.
+
+### Závislosti mezi rozdělenými scénáři
+
+Při přejímce zkontroluj plán ve frontě. Tabulka shrnuje vazby ve frontě Web Testeru.
+
+| Oblast | Scénáře | Podmínka pokračování |
+| --- | --- | --- |
+| Rezervace skladu | `UX-WIKI-03` → `SHOP-STOCK-01` | Serverová kontrola vyžaduje `SPLNĚNO` u webového košíku ve stejném běhu. |
+| Slevové kódy | `SHOP-PROMO-01` → `SHOP-PROMO-02` | Serverová kontrola vyžaduje `SPLNĚNO` u webového scénáře ve stejném běhu. |
+| Souhlas | `WEB-CONSENT-03` → `WEB-CONSENT-04` | Serverová kontrola vyžaduje `SPLNĚNO` u odeslání pro stejný subjekt, korelaci a běh. Pokud je vybraný `WEB-CONSENT-00`, navazující kontroly čekají na jeho dokončení a přeskočí se při doložených měřicích cookies bez nabídky souhlasu. |
+| Produktové vyhledávání | `UX-WIKI-01` → `SHOP-SEARCH-01` | Při `requires_product_search: true` čeká prohlížečový průchod na kladný výsledek pro stejné SKU. |
+| Jazyky | `UX-LANG-02A` → `UX-LANG-02B` až `02F` | Navazující testy čekají na matici dvojic a vyhodnotí dostupné podklady. `UX-LANG-02E` s `language.requires_data: true` navíc čeká na `UX-LANG-02D`. |
+| Registrace | `SHOP-REG-04` → `SHOP-REG-05` a `SHOP-REG-06` | Dvě nezávislé čtecí kontroly čekají na `SPLNĚNO` z webového odeslání ve stejném testovacím běhu a se stejnou korelací. Průchod bez odeslání `SHOP-REG-01` a společná varianta `SHOP-REG-03` se spouštějí samostatně. [Konfigurace registrace](WEB_REGISTRATION.md). |
+| Aktivace účtu | `SHOP-REG-05` a `SHOP-REG-06` → `SHOP-REG-07` | Otevření odkazu vyžaduje `SPLNĚNO` u obou kontrol ve stejném testovacím běhu a se stejnou korelací. Test ověří přechod stejného účtu z `pending_verification` do `active`. [Konfigurace aktivace](WEB_REGISTRATION.md#aktivace-přes-ověřovací-e-mail). |
+| Běžná objednávka | `SHOP-ORDER-02` → `SHOP-ORDER-03` a `SHOP-ORDER-04` | Backend a schránka čekají na `SPLNĚNO` z webového odeslání ve stejném testovacím běhu, se stejnou korelací a ID objednávky. `UX-WIKI-05` a společná varianta `SHOP-ORDER-01` se spouštějí samostatně. [Konfigurace objednávky](WEB_ORDER.md). |
+| AI nákup | `SHOP-AI-03` → `SHOP-AI-04` | Backend čeká na `SPLNĚNO` u zákaznického potvrzení ve stejném testovacím běhu, se stejnou korelací a ID potvrzení. Průchod bez odeslání `SHOP-AI-01` a společná varianta `SHOP-AI-02` se spouštějí samostatně. [Konfigurace AI nákupů](WEB_AI_PURCHASE.md). |
+| Vratky | `SHOP-RETURN-03` → `SHOP-RETURN-04` a `SHOP-RETURN-05` | Backend a schránka čekají na `SPLNĚNO` z webového odeslání ve stejném testovacím běhu, se stejnou korelací a ID vratky. Průchod bez odeslání `SHOP-RETURN-01` a společná varianta `SHOP-RETURN-02` se spouštějí samostatně. [Konfigurace vratek](WEB_RETURNS.md). |
+| Analytika | `WEB-MEASURE-04` → `WEB-MEASURE-05` | Kolektor se ověří po `SPLNĚNO` u webového odeslání ve stejném testovacím běhu, se stejnou korelací, konfigurací události a příjemcem. Zachycení bez odeslání `WEB-MEASURE-02` a společná varianta `WEB-MEASURE-03` se spouštějí samostatně. [Konfigurace analytiky](WEB_ANALYTICS.md). |
+| Kontaktní formulář | `WEB-FORM-05` → `WEB-FORM-06` | Čtení u příjemce čeká na ukončení webové úlohy ve stejném běhu a na trvalou rezervaci korelace. Funguje i po přerušeném pokusu nebo ztraceném potvrzení. [Konfigurace rozděleného formuláře](#samostatné-odeslání-a-kontrola-příjemce). |
 
 Pro pasivní sběr a zpracování doložených pozorování slouží připravený
 obslužný modul `core.web_audit.worker:handle`. Nastav absolutní adresář
@@ -109,12 +150,154 @@ stejné projektové `llm_routing` jako ostatní obsahová kritéria. Použij
 operátor `content` a popis skutečného očekávání. Nezachycené jazykové
 varianty a příliš dlouhé texty se evidují jako nedostatečný důkaz.
 
+## Automatické vyřazení kontrol podle jazyka a měny
+
+Běh s blokem `preflight` při mapování prohledá veřejně dostupné HTML v
+rozsahu projektu. Jazyky čte z atributu `lang`, odkazů `hreflang` a
+rozpoznaných přepínačů a HTTP hlavičky `Content-Language`. Pokud mapování
+zatím neprokázalo více variant a rozpozná češtinu, slovenštinu nebo povolený
+host s koncovkou `.cz` či `.sk`, porovná dva požadavky na vstupní stránku
+s `Accept-Language: cs-CZ` a `Accept-Language: sk-SK`. Sleduje jazyk
+odpovědi, cílovou adresu a přesměrování v povoleném rozsahu. Odlišná trasa
+bez doloženého druhého jazyka zůstává nejednoznačná. Výsledek je v
+`site_variants.languages.locale_probes`.
+
+Měny zjišťuje z údajů `priceCurrency` v JSON-LD
+a HTML, metadat produktových cen, `data-currency` a možností měnových
+přepínačů. Samotný symbol ceny k určení měny nestačí.
+
+Při doloženém jednom jazyku vyřadí `UX-LANG-01`, `UX-LANG-02`,
+`UX-LANG-02A` až `UX-LANG-02F` a `AI-SEARCH-04`. Při doložené jedné měně
+vyřadí `SHOP-CURRENCY-01`, `SHOP-FX-01` a `SHOP-FX-02`. Kontroly
+formátování, čistoty textu či ceny na nákupní cestě mají význam i pro
+jednu variantu. Důvod vyřazení a zjištěná hodnota se zapíšou do reportu
+jako `not_applicable` s důvodem `single_language` nebo `single_currency`.
+Pro vyřazené scénáře se neplánuje vlastní sběr ani modelové vyhodnocení.
+
+Když chybí důkaz, mapa nedoběhne nebo přepínač nelze z HTML vyhodnotit,
+scénáře zůstávají v plánu. Jazyk či měnu dostupnou až po přihlášení nebo
+po akci v prohlížeči nemusí setup ze statického HTML zjistit. Očekávané
+varianty lze předat v rozsahu běhu. Pokud projekt očekává více variant,
+setup scénáře zachová i tehdy, když na webu objeví jen jednu. Při vynechání
+`content_languages` sestaví matici z automaticky nalezených jazyků.
+
+```yaml
+# volitelná očekávání v scope
+content_languages: [cs, en]
+content_currencies: [CZK, EUR]
+```
+
+Důkazy a stav detekce jsou v `site_variants` v artefaktu setupu.
+
+### Ruční potvrzení jazyků a měn
+
+Při prvním běhu nové instalace a při prvním nově založeném běhu po
+převzetí šablony ověř potvrzené varianty pro konkrétní projekt a prostředí.
+Pokud chybí, běh s `preflight` dokončí průzkum a zobrazí povinnou výzvu
+i při jednoznačném nálezu. Plán má stav `configuration_required` a
+testovací úlohy se založí až v novém běhu po potvrzení. Seznam čekajících
+scénářů a výzvy jsou v plánu a v případném reportu. Nastavení může být
+předem schválené v projektovém profilu nebo potvrzovacím YAML souboru.
+U dříve založených běhů platí původně připnutý profil.
+
+```yaml
+preflight:
+  website_type: shop
+  confirmed_variants:
+    languages: [cs, sk]
+    currencies: [CZK]
+```
+
+Potvrď úplný seznam pro toto prostředí. Každý seznam lze potvrdit samostatně.
+Na webu, který nemá používat měnové scénáře, výslovně nastav
+`preflight.features.commerce: false`. Pak se požaduje jen potvrzení jazyků.
+Potvrzení jediné varianty umožní vyřazení kontrol více variant i při
+nedostatečném automatickém pokrytí. Pokud potvrzení odporuje zjištěným
+nebo dříve nakonfigurovaným variantám, setup zobrazí výzvu znovu.
+Po dokončeném vstupním nastavení rozpor zachová příslušné scénáře v plánu.
+
+#### Konfigurační stránka pro jazyky a měny
+
+Základní konfigurace zůstává v projektovém profilu předávaném při
+spuštění. Pro každý projekt a prostředí urči ve stejném repozitáři samostatný
+projektový soubor, například `config/web-tester/test.variants.yaml`.
+Stránka do něj uloží `preflight.confirmed_variants` a historii změn.
+Každý záznam nese uživatele, čas v UTC, zdrojový běh, otisk jeho důkazu,
+původní seznam a potvrzený seznam. SQLite slouží ke čtení běhů a jejich
+odkazů na artefakty. Změnu konfigurace zkontroluj v projektovém PR.
+
+Lokálně spusť stránku se stávající databází fronty a kořenem artefaktů.
+Heslo operátora předej přes `CODEX_WEB_VARIANTS_PASSWORD`. Pro více
+prostředí zopakuj argument `--scope` vždy s jiným souborem. Archivované
+běhy zpřístupní volitelný argument `--archive` s cestou ke stávající databázi archivu.
+
+```sh
+python -m core.web_audit.variant_admin --database data/hot.db --artifacts artifacts/web-tester --operator petr --scope shop test config/web-tester/test.variants.yaml
+```
+
+Stránka je na `http://127.0.0.1:8765/` a vyžaduje přihlášení operátora.
+Zobrazuje dokončené průzkumy a související výzvy jen pro povolené projekty
+a prostředí. Jazyky a měny potvrzuj samostatně. Stránka použije běžnou
+validaci a upozorní na nesoulad se zdrojovým průzkumem nebo se souběžnou
+úpravou souboru.
+
+Projektový spouštěč předá při příštím běhu cestu ke stejnému schválenému
+souboru a použije profil s blokem `preflight`. Potvrzený seznam se vloží do `preflight.confirmed_variants`
+jen pro příslušnou dimenzi. Běh připne výslednou konfiguraci ke svým
+artefaktům.
+
+```python
+enqueue_profile(
+    queue, scope, profile,
+    variant_config_path=project_root / "config/web-tester/test.variants.yaml",
+)
+```
+
+Začlenění stránky do širšího projektového portálu zůstává samostatný úkol.
+
 ## Kontrola projektového profilu před během
 
 Před prvním použitím a při každém povýšení šablony ověř odděleně projektové
 profily pro testovací a ostré prostředí. Porovnej povolená katalogová ID,
 varianty, povinné vstupy a očekávání s novou verzí šablony. Adresy a
 očekávání ze zkušebních dat patří do samostatného smoke profilu.
+
+### Jak profil pozná testovací prostředí
+
+V projektovém profilu ulož název prostředí a jeho origin, tedy protokol,
+hostitele a případně port. Testovací a produkční profil spravuj samostatně.
+Při volání `enqueue_profile` hostitel předá zvlášť `scope` a `profile`.
+
+```yaml
+# scope předaný hostitelem
+site_id: shop
+run_id: test-2026-12-09
+environment: test
+primary_url: http://127.0.0.1:8080/
+allowed_hosts: [127.0.0.1]
+allowed_ports: [8080]
+```
+
+```yaml
+# profil testovacího prostředí
+environment:
+  name: test
+  origin: http://127.0.0.1:8080
+```
+
+Před založením úloh Web Tester porovná jméno s `scope.environment`
+a origin s `scope.primary_url`. U `WEB-FORM-03`, `WEB-FORM-05`,
+`SHOP-REG-03` a `SHOP-REG-04`
+porovná také adresu formuláře a příjemce POSTu. U `WEB-FORM-03`, `WEB-FORM-05` a
+`SHOP-REG-03` porovná i adresu potvrzovacího endpointu. Čtecí endpointy
+`SHOP-REG-05` a `SHOP-REG-06` musí ležet v povoleném loopback rozsahu běhu.
+Stávající pravidla pro izolovaného příjemce platí dál. U `SHOP-AI-02`
+Web Tester ověřuje důkaz ze stejného prostředí `test`. Izolaci platby
+a expedice nastavuje projektový klient.
+
+Starší profily bez bloku `environment` nadále používají `scope.environment`.
+Nové projekty mohou tímto blokem zapnout kontrolu konkrétní adresy.
+Hodnotu `test` přiděluje hostitel z důvěryhodné konfigurace projektu.
 
 Při převzetí každého zapnutého scénáře ulož do projektového profilu
 výchozí rozsah pro každé používané prostředí. Zapiš schválený seznam URL
@@ -189,9 +372,88 @@ selektory, jazykové adresy, rozpočty a konkrétní důkazy. Automatické
 odeslání testovacího formuláře v této šabloně používá jediný povolený POST
 na izolovaném loopback přijímači a kontroluje korelační potvrzení.
 
+### Obnova výsledku kontaktního formuláře
+
+Pro `WEB-FORM-03` nastav prostředí `test`, příznaky
+`profile_context.authorized_test_form` a `profile_context.isolated_recipient`
+a jedinečné syntetické `profile_context.correlation_id`. Formulář, adresa
+POSTu a `interaction.expected.receipt_url` musí mít stejný loopback origin.
+Na potvrzovací adrese vystav čtecí GET s parametrem `correlation_id` a
+odpovědí JSON obsahující totéž ID a skutečný počet přijetí `count`.
+
+Fronta před otevřením prohlížeče uloží rezervaci podle `site_id` a
+korelačního ID. Rezervace přetrvá pád, další běh i archivaci úlohy v dané
+databázi. Po nejasném výsledku dohledej původní korelaci u izolovaného
+příjemce. Další běh se stejnou korelací pouze přečte potvrzení a může
+doložit příjem v C2. Vizuální potvrzení v C1 vyžaduje samostatný důkaz
+z prohlížeče. Pokud čtecí endpoint příjem ještě nedoloží, report uvede
+`form_submission.status: outcome_unknown`. Pro nový záměr použij nové
+korelační ID.
+
+Lokální přejímka je v `testing/tests/test_web_contact_form.py`.
+
+#### Samostatné odeslání a kontrola příjemce
+
+`WEB-FORM-05` vyhodnotí HTTP odpověď jednoho povoleného testovacího
+POSTu a potvrzení ve webu. `WEB-FORM-06` čte pouze původního izolovaného
+příjemce. Čeká na ukončení `WEB-FORM-05` ve stejném běhu a vyžaduje
+trvalou rezervaci stejného webu a korelace. Při ztraceném potvrzení ve
+webu nebo obnově přerušené úlohy může příjem doložit samostatně. Znovu
+spuštěný profil se stejnou korelací používá pouze čtení.
+Restart služby vyžaduje předchozí výslovný souhlas uživatele.
+
+```yaml
+environment:
+  name: test
+  origin: http://127.0.0.1:8080
+scenarios:
+  WEB-FORM-05:
+    url: http://127.0.0.1:8080/form
+    applicable:
+      C1: {operator: eq, expected: true}
+      C2: {operator: eq, expected: true}
+    profile_context:
+      authorized_test_form: true
+      isolated_recipient: true
+      correlation_id: contact-fixture-001
+    interaction:
+      action: isolated_form_submission
+      expected:
+        post_url: http://127.0.0.1:8080/post
+        receipt_url: http://127.0.0.1:8080/receipt
+        correlation_selector: '#correlation'
+        submit_selector: '#submit'
+        confirmation_selector: '#confirmation'
+        confirmation_text: Zpráva přijata
+  WEB-FORM-06:
+    applicable:
+      C1: {operator: eq, expected: true}
+```
+
+Testovací formulář posílá `application/x-www-form-urlencoded` s právě
+jedním polem `correlation_id` pro danou korelaci. Čtecí endpoint vrací JSON
+s `correlation_id` a počtem `count`. Počítá všechny zprávy pro korelaci.
+`WEB-FORM-06` vyhodnotí jedno přijetí jako `SPLNĚNO` a duplicitu jako
+`NESPLNĚNO`. Pokud je POST doložen a příjemce vrátí nulu, výsledek je
+`NESPLNĚNO`. Při obnově po nejasném výsledku je nula `NEOVĚŘENO` a
+stav je `outcome_unknown`. Chybějící nebo cizí odpověď zůstává
+`NEOVĚŘENO`. Důkaz o příjmu ukládá jen korelaci a počet.
+
+`WEB-FORM-01` a `WEB-FORM-02` lze použít samostatně pro průchod
+a validaci. Stávající profil může dál použít `WEB-FORM-03` jako
+společnou variantu. Pro jednu korelaci ve stejném běhu vyber buď
+`WEB-FORM-03`, nebo `WEB-FORM-05` s navazujícím `WEB-FORM-06`.
+
 ## Zdroj katalogu
 
 - [Katalog webových scénářů](https://drive.google.com/file/d/1oxtREfl2mALJiiwMYUOoCoXREBuhgqnE/view)
+
+- [x] Pro kandidáta v2.10.0 byl sdílený katalog na Google Drivu
+  aktualizován podle [PR #23](https://github.com/sedlarpetr-design/codex-agent-template/pull/23).
+  Obsahuje 94 testovacích ID, dvě obslužná ID a závislosti mezi webovými
+  a serverovými kontrolami.
+- [ ] Při dalším předání promítnout nové změny z registru šablony do
+  sdíleného katalogu.
 
 ## Schválené scénáře s projektovými důkazy
 
@@ -220,6 +482,8 @@ schváleného profilu pro daný rozsah neplatí.
 | SHOP-PROMO-01 | Záznam oddělených testovacích relací pro platný a neplatný kód. |
 | SHOP-FEED-01 | Export v projektovém formátu CSV, klíč SKU a ověřené údaje webu pro stejný trh a období. |
 | WEB-MEASURE-01 | Zachycenou událost a potvrzení příjemce s korelačním ID a počtem. Samotné odeslání nestačí. |
+| WEB-MEASURE-02 | Správný obsah jedné zachycené události a nulový počet předaných událostí. |
+| WEB-MEASURE-03 | Shodnou událost přijatou právě jednou schváleným testovacím kolektorem. |
 | AI-SEARCH-04 | Matici schválených záměrů a jazyků a uloženou odpověď pro každou kombinaci. |
 | AI-SEARCH-05 | Deklarovanou integraci, uloženou reakci na chybějící oporu a případný důkaz náhradní cesty. |
 

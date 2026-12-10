@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jazyky a měny | Web Tester</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar"><div class="shell">
+    <span class="brand">Web Tester</span><span class="operator">$operator</span>
+  </div></header>
+  <main class="shell">
+    <header class="intro">
+      <h1>Jazyky a měny</h1>
+      <p>Potvrďte varianty, podle kterých Web Tester sestaví příští běh.</p>
+    </header>
+    <section class="context" aria-label="Projekt a zdrojový běh">
+      <form method="get" class="picker">
+        <label for="target">Projekt a prostředí</label>
+        <div class="field-row"><select id="target" name="target">$options</select><button class="secondary">Vybrat</button></div>
+      </form>
+      <form method="get" class="picker">
+        <input type="hidden" name="target" value="$target">
+        <label for="run">Dokončený průzkum</label>
+        <div class="field-row">
+          <select id="run" name="run"><option value="">Nejnovější dostupný běh</option>$run_options</select>
+          <button class="secondary">Zobrazit</button>
+        </div>
+      </form>
+    </section>
+    $notice
+    $source
+    <section class="variants" aria-label="Potvrzení variant">$panels</section>
+    <section class="history" aria-labelledby="history-heading">
+      <h2 id="history-heading">Historie potvrzení</h2>
+      $history
+    </section>
+  </main>
+</body>
+</html>

@@ -1,9 +1,17 @@
 """Read-only browser journeys for catalogue criteria."""
 
 import json
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .capture import put_blob, scoped_url
-from .transport import browser_collect
+from .transport import browser_collect, http_collect
+
+
+CONTACT_FORM_COMBINED = "WEB-FORM-03"
+CONTACT_FORM_WEB = "WEB-FORM-05"
+CONTACT_FORM_RECEIPT = "WEB-FORM-06"
+CONTACT_FORM_ACTION = "isolated_form_submission"
+SPLIT_CONTACT_FORM = {CONTACT_FORM_WEB, CONTACT_FORM_RECEIPT}
 
 
 def _journey(descriptor, scope, profile):
@@ -268,14 +276,68 @@ def language_switch(descriptor, scope, root):
     }
 
 
-def isolated_form_submission(descriptor, scope, root):
-    """Submit once to a loopback receiver and verify its correlated receipt."""
-    from urllib.parse import urlsplit
+def _correlated_form_receipt(receipt, correlation):
+    if not isinstance(receipt, dict) or receipt.get("correlation_id") != correlation:
+        return None
+    count = receipt.get("count")
+    if type(count) is not int or count < 0:
+        return None
+    return {"correlation_id": correlation, "count": count}
 
+
+def _lookup_form_receipt(scope, url, correlation):
+    parts = urlsplit(url)
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "correlation_id"]
+    query.append(("correlation_id", correlation))
+    target = urlunsplit(parts._replace(query=urlencode(query)))
+    try:
+        data = http_collect(scope, target, ("file",), timeout=3, max_bytes=65_536, follow_redirects=False)
+        return _correlated_form_receipt(json.loads(data["file"]), correlation)
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def validate_contact_form_profile(identity, settings):
+    criteria = ("C1", "C2") if identity == CONTACT_FORM_WEB else ("C1",)
+    if (not isinstance(settings, dict)
+            or settings.get("applicable") != {key: {"operator": "eq", "expected": True} for key in criteria}
+            or any(rule["expected"] is not True for rule in settings["applicable"].values())
+            or any(settings.get(key) for key in ("observations", "measurements", "evidence_bindings", "variant"))):
+        raise ValueError(f"{identity} requires fixed criteria and original contact form evidence")
+    if identity == CONTACT_FORM_RECEIPT and any(
+        settings.get(key) is not None for key in ("interaction", "interaction_id")
+    ):
+        raise ValueError(f"{identity} uses the receiver from {CONTACT_FORM_WEB}")
+
+
+def validate_contact_form_selection(selections):
+    if CONTACT_FORM_RECEIPT in selections and CONTACT_FORM_WEB not in selections:
+        raise ValueError(f"{CONTACT_FORM_RECEIPT} requires {CONTACT_FORM_WEB} in the same run")
+    if {CONTACT_FORM_WEB, CONTACT_FORM_COMBINED} <= selections.keys():
+        forms = [selections[identity] for identity in (CONTACT_FORM_WEB, CONTACT_FORM_COMBINED)]
+        if not all(isinstance(form, dict) for form in forms):
+            raise ValueError("Contact form submission requires project settings")
+        contexts = [form.get("profile_context") or {} for form in forms]
+        if all(isinstance(item, dict) for item in contexts):
+            first, second = (item.get("correlation_id") for item in contexts)
+            if first and first == second:
+                raise ValueError("Choose one contact form submission scenario for this correlation ID")
+
+
+def _form_receipt_observation(root, receipt, *, require_receipt, criterion="C2"):
+    if receipt is None or require_receipt and receipt["count"] == 0:
+        return {}
+    digest = put_blob(root, json.dumps(receipt, sort_keys=True).encode())
+    return {criterion: {"complete": True, "actual": receipt["count"] == 1,
+                        "evidence": [f"artifact://sha256/{digest}"]}}
+
+
+def contact_form_target(descriptor, scope):
     settings = descriptor["expected"]
     provenance = descriptor.get("profile_context") or {}
-    correlation = provenance.get("correlation_id")
-    if (scope.get("environment") != "test" or provenance.get("authorized_test_form") is not True
+    correlation = provenance.get("correlation_id") if isinstance(provenance, dict) else None
+    if (scope.get("environment") != "test" or not isinstance(provenance, dict)
+            or provenance.get("authorized_test_form") is not True
             or provenance.get("isolated_recipient") is not True
             or not isinstance(correlation, str) or not correlation.strip()):
         raise ValueError("Submission requires an authorized isolated local fixture")
@@ -286,16 +348,84 @@ def isolated_form_submission(descriptor, scope, root):
     if (addresses[0].hostname not in {"127.0.0.1", "::1"}
             or len({(item.scheme, item.netloc) for item in addresses}) != 1):
         raise ValueError("The form and its receiver must share one loopback origin")
+    return form_url, post_url, receipt_url, correlation
+
+
+def contact_form_receipt(descriptor, scope, root, *, confirmed_post):
+    _, _, url, correlation = contact_form_target(descriptor, scope)
+    receipt = _lookup_form_receipt(scope, url, correlation)
+    return _form_receipt_observation(root, receipt, require_receipt=not confirmed_post, criterion="C1")
+
+
+def _contact_form_web(settings, scope, root, form_url, post_url, correlation):
+    def correlated_post(request):
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/x-www-form-urlencoded":
+            return False
+        try:
+            fields = parse_qs(request.post_data or "", keep_blank_values=True, max_num_fields=100)
+        except ValueError:
+            return False
+        return fields.get("correlation_id") == [correlation]
+
+    def observe(page, _context):
+        from playwright.sync_api import TimeoutError
+
+        page.locator(settings["correlation_selector"]).fill(correlation)
+        with page.expect_response(lambda response: response.url == post_url and response.request.method == "POST") as sent:
+            page.locator(settings["submit_selector"]).click()
+        confirmation = page.locator(settings["confirmation_selector"])
+        visible = None
+        try:
+            confirmation.wait_for(state="visible", timeout=2500)
+            visible = confirmation.inner_text(timeout=2500) == settings["confirmation_text"]
+        except TimeoutError:
+            pass
+        return {"journey": json.dumps({"post_status": sent.value.status, "confirmation_matches": visible}).encode()}
+
+    result, evidence = _record(browser_collect(scope, form_url, (), timeout=25, observe=observe,
+                                               local_post_url=post_url, local_post_guard=correlated_post), root)
+    if result is None:
+        return {}
+    status = result["post_status"]
+    checks = {"C1": result["confirmation_matches"], "C2": 200 <= status < 300 or status in (302, 303)}
+    return {key: {"complete": True, "actual": actual, "evidence": evidence}
+            for key, actual in checks.items() if actual is not None}
+
+
+def isolated_form_submission(descriptor, scope, root):
+    """Submit once to a loopback receiver or read its correlated receipt."""
+    settings = descriptor["expected"]
+    form_url, post_url, receipt_url, correlation = contact_form_target(descriptor, scope)
+    if descriptor.get("contact_form_web") is True:
+        if descriptor.get("receipt_only") is True:
+            return {}
+        prior = _lookup_form_receipt(scope, receipt_url, correlation)
+        # An independently submitted correlation can already exist at the receiver.
+        if prior and prior["count"] > 0:
+            return {}
+        return _contact_form_web(settings, scope, root, form_url, post_url, correlation)
+
+    prior = _lookup_form_receipt(scope, receipt_url, correlation)
+    if descriptor.get("receipt_only") is True or (prior and prior["count"] > 0):
+        return _form_receipt_observation(root, prior, require_receipt=True)
 
     def observe(page, context):
+        from playwright.sync_api import Error
+
         page.locator(settings["correlation_selector"]).fill(correlation)
         with page.expect_response(lambda response: response.url == post_url and response.request.method == "POST"):
             page.locator(settings["submit_selector"]).click()
         confirmed = page.locator(settings["confirmation_selector"])
         confirmed.wait_for(state="visible", timeout=2500)
-        receipt = context.request.get(receipt_url, params={"correlation_id": correlation},
-                                      timeout=2500, max_redirects=0)
-        details = receipt.json() if receipt.ok else {}
+        details = None
+        try:
+            response = context.request.get(receipt_url, params={"correlation_id": correlation},
+                                           timeout=2500, max_redirects=0)
+            if response.ok:
+                details = _correlated_form_receipt(response.json(), correlation)
+        except (Error, ValueError):
+            pass
         return {"journey": json.dumps({"correlation_id": correlation,
                                       "confirmation": confirmed.inner_text(timeout=2500),
                                       "receipt": details}).encode(), "screenshot": page.screenshot()}
@@ -303,13 +433,15 @@ def isolated_form_submission(descriptor, scope, root):
     result, evidence = _record(browser_collect(scope, form_url, (), timeout=25, observe=observe,
                                                local_post_url=post_url), root)
     if result is None:
-        return {}
+        receipt = _lookup_form_receipt(scope, receipt_url, correlation)
+        return _form_receipt_observation(root, receipt, require_receipt=True)
     receipt = result["receipt"]
+    if receipt is None:
+        receipt = _lookup_form_receipt(scope, receipt_url, correlation)
     return {
         "C1": {"complete": True, "actual": result["confirmation"] == settings["confirmation_text"],
                "evidence": evidence},
-        "C2": {"complete": bool(receipt), "actual": receipt.get("correlation_id") == correlation
-               and receipt.get("count") == 1, "evidence": evidence},
+        **_form_receipt_observation(root, receipt, require_receipt=False),
     }
 
 
